@@ -29,3 +29,30 @@
 .merge-review-text{white-space:pre-wrap;overflow-wrap:anywhere}
 .conflict-editor textarea{font:12px/1.55 Consolas,monospace;max-height:40vh}
 .conflict-editor small{color:#a1afc5}
+
+.rebase-plan {
+  display: grid;
+  gap: 8px;
+  max-height: 34vh;
+  overflow: auto;
+  margin-top: 12px;
+}
+.rebase-plan-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 108px;
+  gap: 8px;
+  align-items: center;
+  padding: 8px;
+  border: 1px solid #47516a;
+  border-radius: 5px;
+}
+.rebase-plan-row > label {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.rebase-plan-row > label:has(textarea) {
+  grid-column: 1 / -1;
+}
+.rebase-plan-row textarea {
+  margin-top: 6px;
+}

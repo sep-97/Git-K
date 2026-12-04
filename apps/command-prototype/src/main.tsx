@@ -3,7 +3,7 @@ import { createRoot } from 'react-dom/client';
 import { invoke } from '@tauri-apps/api/core';
 import { open } from '@tauri-apps/plugin-dialog';
 import './style.css';
-import { RebaseDialog, type RebaseDraft, type RebaseState } from './RebaseDialog';
+import { RebaseDialog, type RebaseDraft, type RebasePlanEdit, type RebaseState } from './RebaseDialog';
 import { ConflictEditor, type ConflictView, type MergeIdentity, type MergeReview, type Resolution } from './ConflictEditor';
 
 type Commit = { sha: string; parents: string[]; subject: string; author: string; age: string; refs: string };
@@ -270,14 +270,14 @@ function App() {
     if (!repo?.rebase?.managed || busy) return;
     setRebaseDraft({ action, path: repo.path, head: repo.head, branch: repo.branch, rebase: repo.rebase });
   }
-  async function applyRebase(pivot: string | null) {
+  async function applyRebase(pivot: string | null, plan: RebasePlanEdit[] | null) {
     if (!rebaseDraft || busy) return;
     const draft = rebaseDraft;
     setBusy('Running rebase…'); setError(''); setNotice('');
     selectionEpoch.current++;
     setSelected('');
     try {
-      const outcome = await invoke<CommitOutcome>('rebase_branch', { request: { ...draft, pivot } });
+      const outcome = await invoke<CommitOutcome>('rebase_branch', { request: { ...draft, pivot, plan } });
       setRepo(outcome.snapshot);
       setTitle(draft.action === 'abort' ? 'Rebase aborted' : 'Rebase result');
       setScope('Actual Git result');
@@ -471,7 +471,7 @@ function App() {
       </div>
       {repo.rebase.managed && <div className="merge-banner-actions">
         <button disabled={!!busy || hasConflicts || hasUnstaged} onClick={() => reviewRebaseStep('continue')}>Continue rebase…</button>
-        <button disabled={!!busy || !repo.rebase.stopped || !!repo.files.length} onClick={() => reviewRebaseStep('skip')}>Skip commit…</button>
+        {!repo.rebase.interactive && <button disabled={!!busy || !repo.rebase.stopped || !!repo.files.length} onClick={() => reviewRebaseStep('skip')}>Skip commit…</button>}
         <button disabled={!!busy} onClick={() => reviewRebaseStep('abort')}>Abort rebase…</button>
       </div>}
     </div>}
@@ -559,7 +559,7 @@ function App() {
         <div className="branch-dialog-actions"><button type="button" autoFocus disabled={!!busy} onClick={() => setMergeDraft(null)}>Cancel</button><button type="submit" className={mergeDraft.abort ? 'danger-button' : 'accent-button'} disabled={!!busy || staleMerge || (!mergeDraft.abort && mergeDraft.mode !== 'squash' && !mergeDraft.message.trim())}>{busy ? 'Working…' : mergeDraft.abort ? 'Abort merge' : mergeDraft.mode === 'squash' ? 'Squash into staging' : 'Merge'}</button></div>
       </form>}
     </dialog>
-    {rebaseDraft && <RebaseDialog draft={rebaseDraft} commits={repo?.commits ?? []} busy={!!busy} onCancel={() => setRebaseDraft(null)} onApply={pivot => void applyRebase(pivot)}/>}
+    {rebaseDraft && <RebaseDialog draft={rebaseDraft} commits={repo?.commits ?? []} busy={!!busy} onCancel={() => setRebaseDraft(null)} onApply={(pivot, plan) => void applyRebase(pivot, plan)}/>}
     <footer><div><span className="footer-dot"/>{busy || (watching ? 'Live repository checks are running' : 'Ready')}<span className="footer-separator">/</span><Icon name="branch" size={12}/>{repo?.branch || 'No repository'}</div><div>Local session only<span className="footer-separator">/</span>Merge workflow prototype</div></footer>
   </div>;
 }

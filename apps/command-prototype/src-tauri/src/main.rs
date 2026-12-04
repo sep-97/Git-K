@@ -53,6 +53,9 @@ impl Runtime {
         self.git_output_with_capture(cwd, args, true)
     }
     fn git_output_with_capture(&self, cwd: &Path, args: &[&str], journal_stdout: bool) -> Result<GitOutput, String> {
+        self.git_with_env(cwd, args, journal_stdout, &[])
+    }
+    fn git_with_env(&self, cwd: &Path, args: &[&str], journal_stdout: bool, environment: &[(&str, &str)]) -> Result<GitOutput, String> {
         let id = self.next.fetch_add(1, Ordering::Relaxed) + 1;
         let executable = std::env::var_os("GIT_K_GIT").unwrap_or_else(|| "git".into());
         let mut effective_args = vec!["--no-pager"];
@@ -70,6 +73,7 @@ impl Runtime {
                 command.env_remove(key);
             }
         }
+        command.envs(environment.iter().copied());
         #[cfg(windows)] {
             use std::os::windows::process::CommandExt;
             command.creation_flags(0x08000000);
@@ -113,7 +117,7 @@ impl Runtime {
             Ok(status) => status,
             Err(error) => { self.event(id, "failed", error.clone()); return Err(error); }
         };
-        if !journal_stdout { self.event(id, "stdout", format!("{} bytes read for conflict preview (contents omitted)", out.len())); }
+        if !journal_stdout { self.event(id, "stdout", format!("{} bytes read (contents omitted)", out.len())); }
         self.event(id, if result.success() { "completed" } else { "failed" }, format!("exit {} · {} ms", result.code().map(|v| v.to_string()).unwrap_or_else(|| "interrupted".into()), now() - started));
         Ok(GitOutput { status: result, stdout: String::from_utf8_lossy(&out).into_owned(), stderr: String::from_utf8_lossy(&err).into_owned(), #[cfg(any(feature = "desktop", test))] stdout_bytes: out })
     }
@@ -732,7 +736,7 @@ async fn create_demo(runtime: tauri::State<'_, Runtime>) -> Result<String, Strin
 #[cfg(feature = "desktop")]
 fn main() {
     tauri::Builder::default().plugin(tauri_plugin_dialog::init()).manage(Runtime::default())
-        .invoke_handler(tauri::generate_handler![initial_path, record_interface, journal, open_repository, inspect_file, change_index, latest_message, create_commit, change_branch, merge_branch, rebase::rebase_branch, inspect_conflict, apply_conflict, review_pending_merge, complete_pending_merge, edit_reference, inspect_tag, inspect_commit, watch_repository, stop_watch, demonstrate_failure, create_demo])
+        .invoke_handler(tauri::generate_handler![initial_path, record_interface, journal, open_repository, inspect_file, change_index, latest_message, create_commit, change_branch, merge_branch, rebase::rebase_branch, rebase::preview_rebase_plan, inspect_conflict, apply_conflict, review_pending_merge, complete_pending_merge, edit_reference, inspect_tag, inspect_commit, watch_repository, stop_watch, demonstrate_failure, create_demo])
         .run(tauri::generate_context!()).expect("Could not launch Git-K prototype");
 }
 

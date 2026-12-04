@@ -54,3 +54,8 @@ A source checkpoint can contain multiple subcases. The primary owner keeps compl
 ## Publication
 
 Published from the user-approved breakdown on October 30, 2026. The reviewed planning snapshot is commit 54a029b8beaad7203adcca2c44631c96b1c6b798. This file now owns the work state and acceptance criteria.
+
+
+## Prototype evidence — December 4, 2026
+
+The [command prototype](../../../apps/command-prototype/README.md#interactive-rebase) supports reviewing a linear plan from a branch or graph commit, keyboard actions, reset, and in-app conflict continuation. Real-Git tests cover the resulting history and worktree, stale plans, invalid squash placement, and resuming a conflicted reword. The Chromium IPC fixture covers plan editing, submission, and load errors. Native desktop and reference validation remain pending.

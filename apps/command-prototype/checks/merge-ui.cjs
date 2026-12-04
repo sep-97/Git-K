@@ -58,11 +58,18 @@ async function run() {
             }
             return { output: 'Fixture Git result', snapshot: structuredClone(fixture.state), refresh_error: null };
           }
+          if (command === 'preview_rebase_plan') {
+            if (fixture.behavior === 'plan-error') throw 'Fixture range is incompatible';
+            return [
+              { oid: head, subject: 'First change', message: 'First change\n\nOriginal body' },
+              { oid: 'd'.repeat(40), subject: 'Second change', message: 'Second change' },
+            ];
+          }
           if (command === 'rebase_branch') {
             const request = structuredClone(args.request);
             fixture.rebases.push(request);
             if (request.action === 'start') {
-              fixture.state.rebase = { branch_ref: 'refs/heads/main', original: head, onto: request.onto, stopped: head, managed: true };
+              fixture.state.rebase = { branch_ref: 'refs/heads/main', original: head, onto: request.onto, stopped: head, managed: true, interactive: !!request.plan };
               fixture.state.head = request.onto;
               fixture.state.branch = 'Detached HEAD';
               fixture.state.files = [{ path: 'file.txt', state: 'UU', previous: null }];
@@ -207,7 +214,8 @@ async function run() {
     }
     page = await pageFor();
     await page.getByRole('button', { name: 'Rebase main onto this commit…' }).click();
-    const startRebase = page.getByRole('dialog', { name: 'Start rebase' });
+    const rebaseDialog = page => page.getByRole('dialog', { name: 'Start rebase' });
+    let startRebase = rebaseDialog(page);
     await startRebase.waitFor();
     assert.match(await startRebase.textContent(), /b{40}/);
     await page.keyboard.press('Escape');
@@ -234,8 +242,44 @@ async function run() {
     assert.equal(rebases[1].rebase.stopped, 'a'.repeat(40));
     await page.close();
 
+    page = await pageFor();
+    await page.getByRole('button', { name: /Action history/ }).click();
+    await page.getByRole('button', { name: 'Rebase main onto this commit…' }).click();
+    startRebase = rebaseDialog(page);
+    await startRebase.getByRole('button', { name: 'Edit interactive plan…' }).click();
+    const first = startRebase.getByRole('combobox', { name: /First change/ });
+    const second = startRebase.getByRole('combobox', { name: /Second change/ });
+    await first.press('d');
+    assert.equal(await first.inputValue(), 'drop');
+    assert.equal(await second.getByRole('option', { name: 'Squash' }).isDisabled(), true);
+    await startRebase.getByRole('button', { name: 'Reset plan' }).click();
+    await first.getByRole('option', { name: 'Pick', selected: true }).waitFor({ state: 'attached' });
+    await first.press('r');
+    const replacement = startRebase.getByRole('textbox', { name: 'Replacement commit message' });
+    assert.equal(await replacement.inputValue(), 'First change\n\nOriginal body');
+    await replacement.fill('Reworded change\n\nNew body');
+    await second.press('s');
+    await startRebase.getByRole('button', { name: 'Run interactive rebase' }).click();
+    await page.getByRole('status').filter({ hasText: 'Rebase in progress on main' }).waitFor();
+    assert.equal(await page.getByRole('button', { name: 'Skip commit…' }).count(), 0);
+    const plan = await page.evaluate(() => window.mergeFixture.rebases[0].plan);
+    assert.deepEqual(plan, [
+      { oid: 'a'.repeat(40), action: { kind: 'reword', message: 'Reworded change\n\nNew body' } },
+      { oid: 'd'.repeat(40), action: { kind: 'squash' } },
+    ]);
+    assert.deepEqual(await page.evaluate(() => window.mergeFixture.panel), ['Activity panel collapsed']);
+    await page.close();
+
+    page = await pageFor('plan-error');
+    await page.getByRole('button', { name: 'Rebase main onto this commit…' }).click();
+    startRebase = rebaseDialog(page);
+    await startRebase.getByRole('button', { name: 'Edit interactive plan…' }).click();
+    await startRebase.getByRole('alert').filter({ hasText: 'Fixture range is incompatible' }).waitFor();
+    assert.equal(await page.evaluate(() => window.mergeFixture.rebases.length), 0);
+    await page.close();
+
     assert.deepEqual(errors, []);
-    console.log('Merge and rebase UI checks passed: graph and branch entry points, Cancel/Escape, reviewed arguments, collapsed panel, squash/draft preservation, conflict editing/continuation/abort, stale reviews, failed refresh, disabled states and rebase conflict continuation. IPC was stubbed; this is not native workflow evidence.');
+    console.log('Merge and rebase UI checks passed: graph and branch entry points, Cancel/Escape, reviewed arguments, collapsed panel, squash/draft preservation, conflict editing/continuation/abort, stale reviews, failed refresh, disabled states, rebase conflict continuation, and interactive rebase plan editing. IPC was stubbed; this is not native workflow evidence.');
   } finally {
     if (browser) await browser.close();
     server.kill();

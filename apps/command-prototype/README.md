@@ -86,3 +86,12 @@ See [local reference scope and validation](REFERENCES.md) for branch rename/dele
 See [detached HEAD scope and validation](DETACHED.md) for historical-commit checkout, commit preservation and recovery context.
 
 See [merge scope and validation](MERGES.md) for reviewed merge modes, conflict/abort, preview protection and the browser check (`npm run check:merge-ui`). Browser checks use an IPC fixture; real Git behavior is checked by the Rust suite. Native merge validation remains pending.
+
+
+### Interactive rebase
+
+From a branch or commit rebase dialog, choose **Edit interactive plan** to load the replay range in Git order. Pick keeps a commit, Reword replaces its message, Squash combines it with the preceding kept commit, and Drop omits it. With an action selector focused, press **P**, **R**, **S**, or **D**. **Reset plan** reloads the reviewed range with every action set to Pick.
+
+The prototype supports linear ranges of up to 100 commits after an existing parent. The replay boundary must be an ancestor of the destination. Use the existing conflict editor to stage resolutions, then continue or abort in the same app session. Interactive plans omit Skip to preserve the reviewed squash targets. Git applies its normal commit message cleanup when writing reworded or squashed commits.
+
+The headless Rust suite exercises real Git history and conflicted reword continuation. The Chromium UI fixture checks the editor, keyboard actions, reset, and the submitted plan. Native desktop validation is pending.

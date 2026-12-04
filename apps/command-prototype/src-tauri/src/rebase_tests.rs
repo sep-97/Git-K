@@ -44,6 +44,7 @@ fn start(
             onto: into.into(),
             source: source.map(str::to_owned),
             pivot,
+            plan: None,
         },
     );
     execute(f.runtime.clone(), draft)
@@ -209,4 +210,134 @@ fn skips_a_paused_commit_only_after_the_index_is_clean() {
     assert!(result.rebase.is_none());
     assert_eq!(f.git(&["rev-parse", "HEAD^"]).trim(), onto);
     assert_eq!(f.git(&["show", "HEAD:file.txt"]), "destination\n");
+}
+
+fn interactive(
+    f: &Fixture,
+    onto: &str,
+    edits: Vec<(&str, crate::rebase::PlanAction)>,
+) -> Result<CommitOutcome, String> {
+    use crate::rebase::PlanEdit;
+    execute(
+        f.runtime.clone(),
+        request(
+            f,
+            RebaseAction::Start {
+                onto: onto.into(),
+                source: None,
+                pivot: None,
+                plan: Some(
+                    edits
+                        .into_iter()
+                        .map(|(oid, action)| PlanEdit {
+                            oid: oid.into(),
+                            action,
+                        })
+                        .collect(),
+                ),
+            },
+        ),
+    )
+}
+
+#[test]
+fn interactive_rebase_rewords_squashes_drops_and_keeps_reviewed_order() {
+    use crate::rebase::PlanAction::*;
+    let (f, onto, first, second) = fixture(false);
+    let third = commit(&f, "drop.txt", "drop\n", "Drop this change");
+    let fourth = commit(&f, "keep.txt", "keep\n", "Keep this change");
+    let message = "Reviewed author's subject $(literal)\n\nReplacement body.";
+
+    assert!(interactive(&f, &onto, vec![(&second, Pick)])
+        .err()
+        .unwrap()
+        .contains("range changed"));
+    assert!(interactive(
+        &f,
+        &onto,
+        vec![
+            (&first, Squash),
+            (&second, Pick),
+            (&third, Drop),
+            (&fourth, Pick)
+        ]
+    )
+    .err()
+    .unwrap()
+    .contains("preceding commit"));
+    assert_eq!(f.git(&["rev-parse", "HEAD"]).trim(), fourth);
+
+    let result = interactive(
+        &f,
+        &onto,
+        vec![
+            (
+                &first,
+                Reword {
+                    message: message.into(),
+                },
+            ),
+            (&second, Squash),
+            (&third, Drop),
+            (&fourth, Pick),
+        ],
+    )
+    .unwrap()
+    .snapshot
+    .unwrap();
+    assert!(result.rebase.is_none());
+    assert_eq!(f.git(&["rev-parse", "HEAD^^"]).trim(), onto);
+    assert_eq!(
+        f.git(&["show", "-s", "--format=%s", "HEAD"]).trim(),
+        "Keep this change"
+    );
+    let combined = f.git(&["show", "-s", "--format=%B", "HEAD^"]);
+    assert!(combined.contains(message), "{combined}");
+    assert!(combined.contains("Last change"), "{combined}");
+    assert_eq!(f.git(&["show", "HEAD^:last.txt"]), "last\n");
+    assert!(!f.root.join("drop.txt").exists());
+    assert!(!f
+        .runtime
+        .events
+        .lock()
+        .unwrap()
+        .iter()
+        .any(|e| e.kind == "command" && e.text.contains(message)));
+}
+
+#[test]
+fn interactive_rebase_resumes_a_conflicted_reword_without_an_external_editor() {
+    use crate::rebase::PlanAction::*;
+    let (f, onto, first, tip) = fixture(true);
+    assert!(interactive(
+        &f,
+        &onto,
+        vec![
+            (
+                &first,
+                Reword {
+                    message: "Resolved and reworded".into()
+                }
+            ),
+            (&tip, Pick),
+        ]
+    )
+    .is_err());
+    let state = crate::rebase::state(&f.runtime, &f.root).unwrap().unwrap();
+    assert!(state.managed && state.interactive);
+    fs::write(f.root.join("file.txt"), "resolved\n").unwrap();
+    f.git(&["add", "file.txt"]);
+    let result = execute(
+        f.runtime.clone(),
+        request(&f, RebaseAction::Continue { rebase: state }),
+    )
+    .unwrap()
+    .snapshot
+    .unwrap();
+    assert!(result.rebase.is_none());
+    assert_eq!(
+        f.git(&["show", "-s", "--format=%s", "HEAD^"]).trim(),
+        "Resolved and reworded"
+    );
+    assert_eq!(f.git(&["show", "HEAD:file.txt"]), "resolved\n");
 }
