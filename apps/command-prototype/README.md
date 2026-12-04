@@ -64,7 +64,7 @@ The executable needs Git and the WebView2 Runtime. Rust and Node are build prere
 - History is in memory for the current process. Restart recovery, durable storage, retention, output bounds, comprehensive credential redaction and export policy are not settled here.
 - The activity panel displays the latest 150 command entries; the process retains the session event stream. The inspector displays at most 600 lines of a selected output.
 - The command display is formatted for PowerShell on Windows and POSIX shells elsewhere; Rust executes the original argument vector directly. Windows displays use `Start-Process` with one CRT-escaped argument string and preserve `LASTEXITCODE`, avoiding Windows PowerShell 5.1 native-argument loss for quotes, empty values and trailing backslashes. Expand an entry to inspect the full recorded command.
-- This is an application command record, not an interactive terminal. Arbitrary commands, PTY sessions, interactive rebase and cherry-pick/revert continuation, remotes and provider APIs are not implemented.
+- The application command record covers Git commands started by the interface. PTY sessions, remotes and provider APIs remain outside this prototype.
 - Staging uses system Git, so configured attributes and clean filters apply. App index mutations are serialized, but coordination with external Git processes, sparse checkout and submodule staging remain outside validation. Git's index-lock errors are shown without removing its lock files.
 - Stopping the walkthrough stops future scheduled reads; it is not a claim of full child-process-tree cancellation.
 - Native filename handling in this prototype uses UTF-8 text conversion; complete non-Unicode round-tripping, repository concurrency, hook/editor/auth interactions and cross-platform behavior remain unvalidated.
@@ -95,3 +95,13 @@ From a branch or commit rebase dialog, choose **Edit interactive plan** to load 
 The prototype supports linear ranges of up to 100 commits after an existing parent. The replay boundary must be an ancestor of the destination. Use the existing conflict editor to stage resolutions, then continue or abort in the same app session. Interactive plans omit Skip to preserve the reviewed squash targets. Git applies its normal commit message cleanup when writing reworded or squashed commits.
 
 The headless Rust suite exercises real Git history and conflicted reword continuation. The Chromium UI fixture checks the editor, keyboard actions, reset, and the submitted plan. Native desktop validation is pending.
+
+### Cherry-pick
+
+Select **Cherry-pick this commit…** in the graph inspector or open a local branch's **⋯** menu to pick its tip. To pick several commits, check their boxes in the graph and open **Cherry-pick selected…**. The editor starts in oldest-first graph order. Drag rows or use the move buttons to change that order. With an action focused, use **P**, **R**, **S**, or **D** to pick, reword, squash, or drop. **Reset plan** restores the original order and Pick actions. Squash requires the preceding kept commit to be the selected commit's original parent.
+
+Use Git 2.45+ with an attached branch and a clean index and worktree, including untracked and ignored files. The plan accepts up to 100 distinct commits with at most one parent each. The app checks a branch source's tip again before applying the plan. It uses Git's interactive rebase sequencer to replay the selection onto the existing destination tip and records the actual command in Action history.
+
+If Git stops on a conflict, resolve and stage the file, then choose **Continue cherry-pick…** or **Abort cherry-pick…**. If an empty resolution would leave a following squash without its reviewed parent, stage a resolution with a change or abort and revise the plan. Reword messages are held in the app session. After relaunch, use `git rebase --abort` to restore the tracked state before reopening a plan.
+
+The headless Rust suite covers commit contents, plan ordering, stale sources, file preservation, continuation, abort, and protection of the destination history. The Chromium IPC fixture covers entry points, reset, drag and keyboard actions, submission, and conflict controls. Native desktop and matching reference validation remain pending.

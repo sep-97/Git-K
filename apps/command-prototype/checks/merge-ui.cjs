@@ -35,6 +35,12 @@ async function run() {
             branches: [{ name: 'main', oid: head, kind: 'commit' }, { name: 'topic&literal', oid: incoming, kind: 'commit' }], tags: [] },
           requests: [], rebases: [], steps: [], behavior: kind, panel: [],
         };
+        if (kind.startsWith('cherry-pick')) {
+          window.mergeFixture.state.commits.unshift({
+            sha: 'e'.repeat(40), parents: [incoming], subject: 'Follow-up topic',
+            author: 'Fixture', age: 'now', refs: '',
+          });
+        }
         window.__TAURI_INTERNALS__ = { invoke: async (command, args) => {
           const fixture = window.mergeFixture;
           if (command === 'initial_path') return fixture.state.path;
@@ -65,6 +71,12 @@ async function run() {
               { oid: 'd'.repeat(40), subject: 'Second change', message: 'Second change' },
             ];
           }
+          if (command === 'preview_cherry_pick') {
+            return args.request.commits.map(oid => {
+              const commit = fixture.state.commits.find(item => item.sha === oid);
+              return { oid, parent: commit.parents[0] ?? null, subject: commit.subject, message: commit.subject };
+            });
+          }
           if (command === 'rebase_branch') {
             const request = structuredClone(args.request);
             fixture.rebases.push(request);
@@ -74,6 +86,12 @@ async function run() {
               fixture.state.branch = 'Detached HEAD';
               fixture.state.files = [{ path: 'file.txt', state: 'UU', previous: null }];
               throw 'Fixture rebase conflict';
+            }
+            if (request.action === 'cherry-pick' && fixture.behavior === 'cherry-pick-conflict') {
+              fixture.state.rebase = { branch_ref: 'refs/heads/main', original: head, onto: head, stopped: incoming, managed: true, interactive: true, cherry_pick: true };
+              fixture.state.branch = 'Detached HEAD';
+              fixture.state.files = [{ path: 'file.txt', state: 'UU', previous: null }];
+              throw 'Fixture cherry-pick conflict';
             }
             fixture.state.rebase = null;
             fixture.state.branch = 'main';
@@ -278,8 +296,67 @@ async function run() {
     assert.equal(await page.evaluate(() => window.mergeFixture.rebases.length), 0);
     await page.close();
 
+    page = await pageFor('cherry-pick');
+    const pickDialog = page => page.getByRole('dialog', { name: 'Cherry-pick commits' });
+    await page.getByRole('button', { name: 'Cherry-pick this commit…' }).click();
+    await pickDialog(page).getByRole('combobox', { name: /Incoming topic/ }).waitFor();
+    await page.keyboard.press('Escape');
+    await page.getByRole('button', { name: 'Manage branch topic&literal' }).click();
+    await page.getByRole('button', { name: 'Cherry-pick head of topic&literal…' }).click();
+    await pickDialog(page).getByRole('button', { name: 'Apply cherry-pick plan' }).click();
+    await page.getByRole('status').filter({ hasText: 'Git completed the cherry-pick.' }).waitFor();
+    const [branchPick] = await page.evaluate(() => window.mergeFixture.rebases);
+    assert.equal(branchPick.source, 'topic&literal');
+    assert.deepEqual(branchPick.commits, ['b'.repeat(40)]);
+    await page.close();
+
+    page = await pageFor('cherry-pick-conflict');
+    await page.getByRole('button', { name: /Action history/ }).click();
+    await page.getByRole('checkbox', { name: /Select Incoming topic/ }).check();
+    await page.getByRole('checkbox', { name: /Select Follow-up topic/ }).check();
+    await page.getByRole('button', { name: 'Cherry-pick selected (2)…' }).click();
+    const pick = pickDialog(page);
+    const incomingAction = pick.getByRole('combobox', { name: /Incoming topic/ });
+    const followUpAction = pick.getByRole('combobox', { name: /Follow-up topic/ });
+    const firstPlanAction = pick.getByRole('combobox').first();
+    await pick.getByRole('button', { name: 'Move Follow-up topic up' }).click();
+    assert.match(await firstPlanAction.getAttribute('id'), /^plan-e/);
+    assert.equal(await incomingAction.getByRole('option', { name: 'Squash' }).isDisabled(), true);
+    const incomingRow = pick.locator('.rebase-plan-row').filter({ hasText: 'Incoming topic' });
+    const followUpRow = pick.locator('.rebase-plan-row').filter({ hasText: 'Follow-up topic' });
+    await incomingRow.locator('.plan-drag-handle').dragTo(followUpRow);
+    assert.match(await firstPlanAction.getAttribute('id'), /^plan-b/);
+    await incomingAction.press('d');
+    assert.equal(await followUpAction.getByRole('option', { name: 'Squash' }).isDisabled(), true);
+    await pick.getByRole('button', { name: 'Reset plan' }).click();
+    await incomingAction.getByRole('option', { name: 'Pick', selected: true }).waitFor({ state: 'attached' });
+    await incomingAction.press('r');
+    await pick.getByRole('textbox', { name: 'Replacement commit message' }).fill('Cherry-picked title');
+    await followUpAction.press('s');
+    await pick.getByRole('button', { name: 'Apply cherry-pick plan' }).click();
+    await page.getByRole('status').filter({ hasText: 'Cherry-pick in progress on main' }).waitFor();
+    assert.equal(await page.getByRole('button', { name: 'Continue cherry-pick…' }).isDisabled(), true);
+    await page.getByRole('button', { name: 'Abort cherry-pick…' }).click();
+    await page.getByRole('dialog', { name: 'Abort cherry-pick' }).getByRole('button', { name: 'Cancel' }).click();
+    await page.getByRole('button', { name: 'file.txt', exact: true }).click();
+    const pickEditor = page.getByRole('dialog', { name: 'Resolve file.txt' });
+    await pickEditor.getByRole('textbox', { name: 'Output', exact: true }).fill('Resolved cherry-pick\n');
+    await pickEditor.getByRole('button', { name: 'Save and stage output' }).click();
+    await page.getByRole('button', { name: 'Continue cherry-pick…' }).click();
+    await page.getByRole('dialog', { name: 'Continue cherry-pick' }).getByRole('button', { name: 'Continue cherry-pick', exact: true }).click();
+    await page.getByRole('status').filter({ hasText: 'Git completed the cherry-pick.' }).waitFor();
+    const picks = await page.evaluate(() => window.mergeFixture.rebases);
+    assert.deepEqual(picks.map(request => request.action), ['cherry-pick', 'continue']);
+    assert.deepEqual(picks[0].plan, [
+      { oid: 'b'.repeat(40), action: { kind: 'reword', message: 'Cherry-picked title' } },
+      { oid: 'e'.repeat(40), action: { kind: 'squash' } },
+    ]);
+    assert.equal(picks[1].rebase.cherry_pick, true);
+    assert.deepEqual(await page.evaluate(() => window.mergeFixture.panel), ['Activity panel collapsed']);
+    await page.close();
+
     assert.deepEqual(errors, []);
-    console.log('Merge and rebase UI checks passed: graph and branch entry points, Cancel/Escape, reviewed arguments, collapsed panel, squash/draft preservation, conflict editing/continuation/abort, stale reviews, failed refresh, disabled states, rebase conflict continuation, and interactive rebase plan editing. IPC was stubbed; this is not native workflow evidence.');
+    console.log('Chromium IPC fixture checks passed for merge, rebase and cherry-pick, including reviewed payloads, drag and keyboard controls, reset, conflict recovery and collapsed activity.');
   } finally {
     if (browser) await browser.close();
     server.kill();
