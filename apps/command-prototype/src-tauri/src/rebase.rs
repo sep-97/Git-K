@@ -1,5 +1,5 @@
 use super::*;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, serde::Deserialize)]
 pub(super) struct RebaseState {
@@ -9,6 +9,8 @@ pub(super) struct RebaseState {
     pub stopped: String,
     pub managed: bool,
     pub interactive: bool,
+    #[serde(default)]
+    pub cherry_pick: bool,
 }
 
 #[derive(Default)]
@@ -19,6 +21,7 @@ struct Session {
     original: String,
     onto: String,
     messages: Option<Vec<(String, String)>>,
+    cherry_pick: bool,
 }
 
 fn git_path(runtime: &Runtime, root: &Path, name: &str) -> Result<PathBuf, String> {
@@ -38,6 +41,7 @@ pub(super) fn state(runtime: &Runtime, root: &Path) -> Result<Option<RebaseState
                 stopped: String::new(),
                 managed: false,
                 interactive: false,
+                cherry_pick: false,
             }));
     }
 
@@ -59,6 +63,7 @@ pub(super) fn state(runtime: &Runtime, root: &Path) -> Result<Option<RebaseState
         stopped: read("stopped-sha"),
         managed: session.is_some(),
         interactive: session.is_some_and(|session| session.messages.is_some()),
+        cherry_pick: session.is_some_and(|session| session.cherry_pick),
     }))
 }
 
@@ -70,6 +75,12 @@ pub(super) enum RebaseAction {
         source: Option<String>,
         pivot: Option<String>,
         plan: Option<Vec<PlanEdit>>,
+    },
+    #[serde(rename = "cherry-pick")]
+    CherryPick {
+        commits: Vec<String>,
+        source: Option<String>,
+        plan: Vec<PlanEdit>,
     },
     Continue {
         rebase: RebaseState,
@@ -120,10 +131,40 @@ fn protect_untracked(runtime: &Runtime, root: &Path) -> Result<(), String> {
         .is_empty()
     {
         return Err(
-            "Move or preserve untracked and ignored files before this rebase action.".into(),
+            "Move or preserve untracked and ignored files before replaying commits.".into(),
         );
     }
     Ok(())
+}
+
+fn clean_branch(
+    runtime: &Runtime,
+    path: &str,
+    head: &str,
+    branch: &str,
+) -> Result<PathBuf, String> {
+    let root = operation_target(runtime, path, head, branch, false)?;
+    if branch == "Detached HEAD" || !valid_oid(head) {
+        return Err("Check out a branch with commits before replaying commits.".into());
+    }
+    if !changes(runtime, &root)?.is_empty() {
+        return Err("Start with a clean index and working tree.".into());
+    }
+    protect_untracked(runtime, &root)?;
+    Ok(root)
+}
+
+fn branch_tip(runtime: &Runtime, root: &Path, branch: &str) -> Result<String, String> {
+    validate_ref_name(runtime, root, branch, true)?;
+    runtime.git(
+        root,
+        &[
+            "show-ref",
+            "--hash",
+            "--verify",
+            &format!("refs/heads/{branch}"),
+        ],
+    )
 }
 
 fn target(
@@ -135,26 +176,12 @@ fn target(
     source: Option<&str>,
     pivot: Option<&str>,
 ) -> Result<(PathBuf, String), String> {
-    let root = operation_target(runtime, path, head, branch, false)?;
-    if branch == "Detached HEAD" || !valid_oid(head) || !valid_oid(onto) {
-        return Err("Check out a branch with commits and choose a destination commit.".into());
+    let root = clean_branch(runtime, path, head, branch)?;
+    if !valid_oid(onto) {
+        return Err("Choose a destination commit.".into());
     }
-    if !changes(runtime, &root)?.is_empty() {
-        return Err("Start the rebase with a clean index and working tree.".into());
-    }
-    protect_untracked(runtime, &root)?;
     if let Some(source) = source {
-        validate_ref_name(runtime, &root, source, true)?;
-        let oid = runtime.git(
-            &root,
-            &[
-                "show-ref",
-                "--hash",
-                "--verify",
-                &format!("refs/heads/{source}"),
-            ],
-        )?;
-        if oid.trim() != onto {
+        if branch_tip(runtime, &root, source)?.trim() != onto {
             return Err("The destination branch moved. Refresh and review it again.".into());
         }
     }
@@ -191,6 +218,7 @@ fn target(
 #[derive(Serialize)]
 pub(super) struct PlanCommit {
     oid: String,
+    parent: Option<String>,
     subject: String,
     message: String,
 }
@@ -224,61 +252,121 @@ fn plan_commits(
                 .into(),
         );
     }
-    let listing = runtime.git_output_with_capture(
-        root,
-        &[
-            "log",
-            "--max-count=101",
-            "--reverse",
-            "--no-show-signature",
-            "--no-notes",
-            "--no-color",
-            "-z",
-            "--format=%H%x00%s%x00%B",
-            &format!("{upstream}..{head}"),
-            "--",
-        ],
-        false,
-    )?;
-    if !listing.status.success() {
-        return Err(listing.error());
-    }
-    let listing = listing.stdout;
-    let fields = listing.strip_suffix('\0').unwrap_or(&listing);
-    let fields: Vec<_> = fields.split('\0').collect();
-    if !listing.is_empty()
-        && (fields.len() % 3 != 0 || fields.chunks_exact(3).any(|row| !valid_oid(row[0])))
-    {
-        return Err("Git returned an unsupported commit range.".into());
-    }
-    let commits: Vec<_> = fields
-        .chunks_exact(3)
-        .map(|pair| PlanCommit {
-            oid: pair[0].to_owned(),
-            subject: pair[1].to_owned(),
-            message: pair[2].trim_end().to_owned(),
-        })
-        .collect();
+    let range = format!("{upstream}..{head}");
+    let commits = read_plan_commits(runtime, root, &["--reverse", &range])?;
     if commits.is_empty() || commits.len() > 100 {
         return Err("Choose a range with 1 to 100 commits after an existing parent.".into());
     }
     Ok(commits)
 }
 
-fn build_plan(commits: &[PlanCommit], edits: Vec<PlanEdit>) -> Result<InteractivePlan, String> {
-    if commits.len() != edits.len()
-        || commits
-            .iter()
-            .zip(&edits)
-            .any(|(commit, edit)| commit.oid != edit.oid)
+fn read_plan_commits(
+    runtime: &Runtime,
+    root: &Path,
+    selection: &[&str],
+) -> Result<Vec<PlanCommit>, String> {
+    let mut args = vec![
+        "log",
+        "--max-count=101",
+        "--no-show-signature",
+        "--no-notes",
+        "--no-color",
+        "-z",
+        "--format=%H%x00%P%x00%s%x00%B",
+    ];
+    args.extend_from_slice(selection);
+    args.push("--");
+    let listing = runtime.git_output_with_capture(root, &args, false)?;
+    if !listing.status.success() {
+        return Err(listing.error());
+    }
+    let listing = listing.stdout;
+    let fields = listing.strip_suffix('\0').unwrap_or(&listing);
+    let fields: Vec<_> = fields.split('\0').collect();
+    if listing.is_empty() {
+        return Ok(Vec::new());
+    }
+    if fields.len() % 4 != 0 || fields.chunks_exact(4).any(|row| !valid_oid(row[0])) {
+        return Err("Git returned an unsupported commit list.".into());
+    }
+    if fields.chunks_exact(4).any(|row| row[1].contains(' ')) {
+        return Err(
+            "Choose commits with at most one parent. Merge commits require a mainline parent."
+                .into(),
+        );
+    }
+    Ok(fields
+        .chunks_exact(4)
+        .map(|row| PlanCommit {
+            oid: row[0].to_owned(),
+            parent: (!row[1].is_empty()).then(|| row[1].to_owned()),
+            subject: row[2].to_owned(),
+            message: row[3].trim_end().to_owned(),
+        })
+        .collect())
+}
+
+fn cherry_pick_commits(
+    runtime: &Runtime,
+    root: &Path,
+    commits: &[String],
+    source: Option<&str>,
+) -> Result<Vec<PlanCommit>, String> {
+    if commits.is_empty()
+        || commits.len() > 100
+        || commits.iter().any(|oid| !valid_oid(oid))
+        || commits.iter().collect::<HashSet<_>>().len() != commits.len()
     {
-        return Err("The reviewed commit range changed. Load the plan again.".into());
+        return Err("Choose 1 to 100 distinct commits.".into());
+    }
+    if let Some(source) = source {
+        if commits.len() != 1 || branch_tip(runtime, root, source)?.trim() != commits[0] {
+            return Err("The source branch moved. Refresh and review it again.".into());
+        }
+    }
+    let mut args = vec!["--no-walk=unsorted"];
+    args.extend(commits.iter().map(String::as_str));
+    let selection = read_plan_commits(runtime, root, &args)?;
+    if !selection
+        .iter()
+        .map(|commit| &commit.oid)
+        .eq(commits.iter())
+    {
+        return Err("Git could not load the reviewed commit selection.".into());
+    }
+    Ok(selection)
+}
+
+fn build_plan(
+    commits: &[PlanCommit],
+    edits: Vec<PlanEdit>,
+    cherry_pick: bool,
+) -> Result<InteractivePlan, String> {
+    let mut reviewed = commits
+        .iter()
+        .map(|commit| (commit.oid.as_str(), commit))
+        .collect::<HashMap<_, _>>();
+    if edits.len() != commits.len()
+        || (!cherry_pick
+            && !commits
+                .iter()
+                .zip(&edits)
+                .all(|(commit, edit)| commit.oid == edit.oid))
+    {
+        return Err(if cherry_pick {
+            "The reviewed selection changed. Load the plan again.".into()
+        } else {
+            "The reviewed commit range changed. Load the plan again.".into()
+        });
     }
     let mut todo = String::new();
     let mut messages = Vec::new();
-    let mut kept = false;
+    let mut previous = None;
     let mut bytes = 0;
     for edit in edits {
+        let commit = reviewed
+            .remove(edit.oid.as_str())
+            .ok_or("The reviewed selection changed. Load the plan again.")?;
         let command = match edit.action {
             PlanAction::Reword { message } => {
                 let message = message.trim();
@@ -291,20 +379,35 @@ fn build_plan(commits: &[PlanCommit], edits: Vec<PlanEdit>) -> Result<Interactiv
             }
             PlanAction::Pick => "pick",
             PlanAction::Drop => "drop",
-            PlanAction::Squash if kept => "squash",
             PlanAction::Squash => {
-                return Err("Squash needs a preceding commit kept in this plan.".into())
+                if previous.is_none() {
+                    return Err("Squash needs a preceding commit kept in this plan.".into());
+                }
+                if cherry_pick && commit.parent.as_deref() != previous {
+                    return Err(
+                        "A cherry-pick squash must be a direct child of the preceding kept commit."
+                            .into(),
+                    );
+                }
+                "squash"
             }
         };
-        kept |= command != "drop";
+        if command != "drop" {
+            previous = Some(commit.oid.as_str());
+        }
         todo.push_str(&format!("{command} {}\n", edit.oid));
     }
-    Ok(InteractivePlan { todo, messages })
+    Ok(InteractivePlan {
+        todo,
+        messages,
+        cherry_pick,
+    })
 }
 
 struct InteractivePlan {
     todo: String,
     messages: Vec<(String, String)>,
+    cherry_pick: bool,
 }
 
 // Git records the current step in done before opening the commit message,
@@ -340,6 +443,28 @@ fn run_git(
     } else {
         Err(output.error())
     }
+}
+
+fn protect_squash_anchor(runtime: &Runtime, root: &Path) -> Result<(), String> {
+    let dir = git_path(runtime, root, "rebase-merge")?;
+    let done = fs::read_to_string(dir.join("done")).map_err(|error| error.to_string())?;
+    let todo =
+        fs::read_to_string(dir.join("git-rebase-todo")).map_err(|error| error.to_string())?;
+    let paused = done
+        .lines()
+        .rev()
+        .find_map(|line| line.split_whitespace().next());
+    let next = todo
+        .lines()
+        .filter_map(|line| line.split_whitespace().next())
+        .find(|command| matches!(*command, "pick" | "p" | "reword" | "r" | "squash" | "s"));
+    // Git can skip a conflicted step whose resolution leaves the index unchanged.
+    // A following squash would then amend the wrong commit, possibly the original branch tip.
+    if matches!(paused, Some("pick" | "p" | "reword" | "r")) && matches!(next, Some("squash" | "s"))
+    {
+        return Err("A squash needs a replayed parent. Stage a resolution with a change, or abort and revise the cherry-pick plan.".into());
+    }
+    Ok(())
 }
 
 #[cfg(feature = "desktop")]
@@ -380,6 +505,107 @@ pub(super) async fn preview_rebase_plan(
     .map_err(|e| e.to_string())?
 }
 
+#[cfg(feature = "desktop")]
+#[derive(serde::Deserialize)]
+pub(super) struct CherryPickPreview {
+    path: String,
+    head: String,
+    branch: String,
+    commits: Vec<String>,
+    source: Option<String>,
+}
+
+#[cfg(feature = "desktop")]
+#[tauri::command]
+pub(super) async fn preview_cherry_pick(
+    runtime: tauri::State<'_, Runtime>,
+    request: CherryPickPreview,
+) -> Result<Vec<PlanCommit>, String> {
+    let runtime = runtime.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let _guard = runtime
+            .mutation
+            .try_lock()
+            .map_err(|_| "Another repository change is still running.")?;
+        let root = clean_branch(&runtime, &request.path, &request.head, &request.branch)?;
+        cherry_pick_commits(&runtime, &root, &request.commits, request.source.as_deref())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+struct Replay<'a> {
+    head: &'a str,
+    branch: &'a str,
+    onto: &'a str,
+    upstream: &'a str,
+    plan: Option<InteractivePlan>,
+}
+
+fn start_replay(runtime: &Runtime, root: &Path, replay: Replay<'_>) -> Result<String, String> {
+    let branch_ref = format!("refs/heads/{}", replay.branch);
+    let checked_out = format!("branch {branch_ref}");
+    let worktrees = runtime.git(root, &["worktree", "list", "--porcelain", "-z"])?;
+    if worktrees
+        .split('\0')
+        .filter(|field| *field == checked_out)
+        .count()
+        > 1
+    {
+        return Err("The branch is also checked out in another worktree.".into());
+    }
+    let cherry_pick = replay.plan.as_ref().is_some_and(|plan| plan.cherry_pick);
+    runtime.rebases.0.lock().unwrap().insert(
+        root.to_path_buf(),
+        Session {
+            branch: branch_ref,
+            original: replay.head.to_owned(),
+            onto: replay.onto.to_owned(),
+            messages: replay.plan.as_ref().map(|plan| plan.messages.clone()),
+            cherry_pick,
+        },
+    );
+    let mut args = vec![
+        "-c",
+        "submodule.recurse=false",
+        "rebase",
+        "--merge",
+        "--no-autostash",
+        "--no-update-refs",
+        "--no-fork-point",
+        "--no-rebase-merges",
+        "--no-autosquash",
+        "--no-rerere-autoupdate",
+        "--reapply-cherry-picks",
+        if replay.plan.is_some() {
+            "--empty=keep"
+        } else {
+            "--empty=stop"
+        },
+        "--onto",
+        replay.onto,
+        replay.upstream,
+    ];
+    if let Some(plan) = replay.plan {
+        args.push("--interactive");
+        if cherry_pick {
+            // Replay only the reviewed todo, using the existing tip as both base and boundary.
+            args.push("--force-rebase");
+        }
+        let mut environment = message_environment(&plan.messages);
+        environment.extend([
+            (
+                "GIT_SEQUENCE_EDITOR",
+                r#"f() { printf '%s' "$GIT_K_REBASE_TODO" > "$1"; }; f"#,
+            ),
+            ("GIT_K_REBASE_TODO", plan.todo.as_str()),
+        ]);
+        run_git(runtime, root, &args, &environment)
+    } else {
+        runtime.git(root, &args)
+    }
+}
+
 pub(super) fn execute(runtime: Runtime, request: RebaseRequest) -> Result<CommitOutcome, String> {
     let _guard = runtime
         .mutation
@@ -404,64 +630,50 @@ pub(super) fn execute(runtime: Runtime, request: RebaseRequest) -> Result<Commit
             let interactive = plan
                 .map(|edits| {
                     let commits = plan_commits(&runtime, &root, &upstream, &request.head, &onto)?;
-                    build_plan(&commits, edits)
+                    build_plan(&commits, edits, false)
                 })
                 .transpose()?;
-            let branch_ref = format!("refs/heads/{}", request.branch);
-            let checked_out = format!("branch {branch_ref}");
-            let worktrees = runtime.git(&root, &["worktree", "list", "--porcelain", "-z"])?;
-            if worktrees
-                .split('\0')
-                .filter(|field| *field == checked_out)
-                .count()
-                > 1
-            {
-                return Err("The branch is also checked out in another worktree.".into());
-            }
-            runtime.rebases.0.lock().unwrap().insert(
-                root.clone(),
-                Session {
-                    branch: branch_ref,
-                    original: request.head,
-                    onto: onto.clone(),
-                    messages: interactive.as_ref().map(|plan| plan.messages.clone()),
+            let output = start_replay(
+                &runtime,
+                &root,
+                Replay {
+                    head: &request.head,
+                    branch: &request.branch,
+                    onto: &onto,
+                    upstream: &upstream,
+                    plan: interactive,
                 },
             );
-            let mut args = vec![
-                "-c",
-                "submodule.recurse=false",
-                "rebase",
-                "--merge",
-                "--no-autostash",
-                "--no-update-refs",
-                "--no-fork-point",
-                "--no-rebase-merges",
-                "--no-autosquash",
-                "--no-rerere-autoupdate",
-                "--reapply-cherry-picks",
-                if interactive.is_some() {
-                    "--empty=keep"
-                } else {
-                    "--empty=stop"
+            (root, output)
+        }
+        RebaseAction::CherryPick {
+            commits,
+            source,
+            plan,
+        } => {
+            let root = clean_branch(&runtime, &request.path, &request.head, &request.branch)?;
+            let selection = cherry_pick_commits(&runtime, &root, &commits, source.as_deref())?;
+            let plan = build_plan(&selection, plan, true)?;
+            runtime.event(
+                0,
+                "local",
+                format!(
+                    "Reviewed the cherry-pick plan for {} ({} selected).",
+                    request.branch,
+                    selection.len()
+                ),
+            );
+            let output = start_replay(
+                &runtime,
+                &root,
+                Replay {
+                    head: &request.head,
+                    branch: &request.branch,
+                    onto: &request.head,
+                    upstream: &request.head,
+                    plan: Some(plan),
                 },
-                "--onto",
-                &onto,
-                &upstream,
-            ];
-            let output = if let Some(plan) = interactive.as_ref() {
-                args.push("--interactive");
-                let mut environment = message_environment(&plan.messages);
-                environment.extend([
-                    (
-                        "GIT_SEQUENCE_EDITOR",
-                        r#"f() { printf '%s' "$GIT_K_REBASE_TODO" > "$1"; }; f"#,
-                    ),
-                    ("GIT_K_REBASE_TODO", plan.todo.as_str()),
-                ]);
-                run_git(&runtime, &root, &args, &environment)
-            } else {
-                runtime.git(&root, &args)
-            };
+            );
             (root, output)
         }
         RebaseAction::Abort { ref rebase }
@@ -495,7 +707,8 @@ pub(super) fn execute(runtime: Runtime, request: RebaseRequest) -> Result<Commit
                     &["-c", "submodule.recurse=false", "rebase", "--skip"],
                 )
             } else {
-                if changes(&runtime, &root)?
+                let files = changes(&runtime, &root)?;
+                if files
                     .iter()
                     .any(|file| conflicted(file) || !file.state.ends_with(' '))
                 {
@@ -503,6 +716,9 @@ pub(super) fn execute(runtime: Runtime, request: RebaseRequest) -> Result<Commit
                         "Resolve conflicts and stage the intended changes before continuing."
                             .into(),
                     );
+                }
+                if rebase.cherry_pick && files.is_empty() {
+                    protect_squash_anchor(&runtime, &root)?;
                 }
                 let messages = runtime
                     .rebases

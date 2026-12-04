@@ -53,3 +53,7 @@ A source checkpoint can contain multiple subcases. The primary owner keeps compl
 ## Publication
 
 Published from the user-approved breakdown on October 30, 2026. The reviewed planning snapshot is commit 54a029b8beaad7203adcca2c44631c96b1c6b798. This file now owns the work state and acceptance criteria.
+
+## Prototype evidence
+
+The [command prototype](../../../apps/command-prototype/README.md#cherry-pick) supports picking a graph commit or branch tip and editing an ordered selection with Pick, Reword, Squash and Drop. The Chromium IPC fixture exercises drag and keyboard controls, reset, and conflict recovery. Real-Git regressions cover the destination history and worktree, including a refused empty resolution before a dependent squash. Native desktop and reference verification remain pending.

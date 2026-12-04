@@ -56,3 +56,40 @@
 .rebase-plan-row textarea {
   margin-top: 6px;
 }
+.commit-row-wrap {
+  position: relative;
+}
+.commit-row-wrap .commit-row {
+  padding-right: 47px;
+}
+.commit-pick {
+  position: absolute;
+  right: 15px;
+  top: 50%;
+  margin: 0;
+  transform: translateY(-50%);
+  accent-color: #aa96ff;
+}
+.graph-selection {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 8px 19px;
+  border-bottom: 1px solid #2a3040;
+}
+.rebase-plan-row:has(.plan-order-controls) {
+  grid-template-columns: minmax(0, 1fr) 108px auto;
+}
+.plan-order-controls {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+.plan-order-controls button {
+  padding: 4px 8px;
+}
+.plan-drag-handle {
+  cursor: grab;
+  padding: 4px;
+  user-select: none;
+}

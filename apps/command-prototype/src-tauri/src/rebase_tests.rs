@@ -341,3 +341,237 @@ fn interactive_rebase_resumes_a_conflicted_reword_without_an_external_editor() {
     );
     assert_eq!(f.git(&["show", "HEAD:file.txt"]), "resolved\n");
 }
+
+fn cherry_pick(
+    f: &Fixture,
+    commits: &[&str],
+    source: Option<&str>,
+    edits: Vec<(&str, crate::rebase::PlanAction)>,
+) -> Result<CommitOutcome, String> {
+    let plan = edits
+        .into_iter()
+        .map(|(oid, action)| crate::rebase::PlanEdit {
+            oid: oid.into(),
+            action,
+        })
+        .collect();
+    let draft = request(
+        f,
+        RebaseAction::CherryPick {
+            commits: commits.iter().map(|oid| (*oid).to_owned()).collect(),
+            source: source.map(str::to_owned),
+            plan,
+        },
+    );
+    execute(f.runtime.clone(), draft)
+}
+
+#[test]
+fn cherry_picks_branch_head_without_replaying_its_ancestors() {
+    use crate::rebase::PlanAction::Pick;
+    let (f, destination, first, tip) = fixture(false);
+    f.git(&["branch", "topic"]);
+    f.git(&["switch", "destination"]);
+
+    let moved = cherry_pick(&f, &[&first], Some("topic"), vec![(&first, Pick)]);
+    assert!(moved.err().unwrap().contains("source branch moved"));
+    let result = cherry_pick(&f, &[&tip], Some("topic"), vec![(&tip, Pick)])
+        .unwrap()
+        .snapshot
+        .unwrap();
+    assert_eq!(result.branch, "destination");
+    assert!(result.rebase.is_none());
+    assert_eq!(f.git(&["rev-parse", "HEAD^"]).trim(), destination);
+    assert_eq!(f.git(&["rev-parse", "topic"]).trim(), tip);
+    assert_eq!(f.git(&["show", "HEAD:last.txt"]), "last\n");
+    assert!(!f.root.join("first.txt").exists());
+    let events = f.runtime.events.lock().unwrap();
+    let commands = events
+        .iter()
+        .filter(|event| event.kind == "command" && event.text.contains("--force-rebase"))
+        .collect::<Vec<_>>();
+    assert_eq!(commands.len(), 1);
+    let operation = commands[0].operation;
+    assert!(events.iter().any(|e| e.operation == operation
+        && e.kind == "context"
+        && e.text == display_path(&f.root)));
+    assert!(events
+        .iter()
+        .any(|e| e.operation == operation && e.kind == "completed"));
+}
+
+#[test]
+fn cherry_pick_reorders_rewords_squashes_and_drops_only_reviewed_commits() {
+    use crate::rebase::PlanAction::*;
+    let (f, destination, first, second) = fixture(false);
+    let dropped = commit(&f, "drop.txt", "drop\n", "Omit this change");
+    let last = commit(&f, "move.txt", "move\n", "Move this change first");
+    f.git(&["switch", "destination"]);
+    let commits = [&*first, &second, &dropped, &last];
+
+    let invalid = cherry_pick(
+        &f,
+        &commits,
+        None,
+        vec![
+            (&first, Pick),
+            (&last, Squash),
+            (&second, Pick),
+            (&dropped, Drop),
+        ],
+    );
+    assert!(invalid.err().unwrap().contains("direct child"));
+    let changed = cherry_pick(
+        &f,
+        &commits,
+        None,
+        vec![
+            (&first, Pick),
+            (&first, Pick),
+            (&second, Pick),
+            (&dropped, Drop),
+        ],
+    );
+    assert!(changed.err().unwrap().contains("reviewed selection"));
+    assert_eq!(f.git(&["rev-parse", "HEAD"]).trim(), destination);
+
+    let result = cherry_pick(
+        &f,
+        &commits,
+        None,
+        vec![
+            (&last, Pick),
+            (
+                &first,
+                Reword {
+                    message: "Reviewed title\n\nReplacement body.".into(),
+                },
+            ),
+            (&second, Squash),
+            (&dropped, Drop),
+        ],
+    )
+    .unwrap()
+    .snapshot
+    .unwrap();
+    assert!(result.rebase.is_none());
+    assert_eq!(f.git(&["rev-parse", "HEAD^^"]).trim(), destination);
+    assert_eq!(
+        f.git(&["show", "-s", "--format=%s", "HEAD^"]).trim(),
+        "Move this change first"
+    );
+    let combined = f.git(&["show", "-s", "--format=%B", "HEAD"]);
+    assert!(combined.contains("Reviewed title\n\nReplacement body."));
+    assert!(combined.contains("Last change"));
+    assert!(!f.root.join("drop.txt").exists());
+    assert!(f.root.join("first.txt").exists() && f.root.join("last.txt").exists());
+}
+
+#[test]
+fn cherry_pick_preserves_ignored_files_and_recovers_from_a_conflict() {
+    use crate::rebase::PlanAction::{Pick, Reword};
+    let (f, destination, first, tip) = fixture(true);
+    f.git(&["switch", "destination"]);
+    fs::write(f.root.join(".git/info/exclude"), "ignored.txt\n").unwrap();
+    fs::write(f.root.join("ignored.txt"), "preserve").unwrap();
+
+    let picks = || {
+        vec![
+            (
+                &*first,
+                Reword {
+                    message: "Resolved cherry-pick".into(),
+                },
+            ),
+            (&*tip, Pick),
+        ]
+    };
+    let failure = cherry_pick(&f, &[&first, &tip], None, picks())
+        .err()
+        .unwrap();
+    assert!(failure.contains("ignored"));
+    assert_eq!(
+        fs::read_to_string(f.root.join("ignored.txt")).unwrap(),
+        "preserve"
+    );
+    fs::remove_file(f.root.join("ignored.txt")).unwrap();
+
+    assert!(cherry_pick(&f, &[&first, &tip], None, picks()).is_err());
+    let pending = crate::rebase::state(&f.runtime, &f.root).unwrap().unwrap();
+    assert!(pending.managed && pending.cherry_pick);
+    let abort = request(&f, RebaseAction::Abort { rebase: pending });
+    let result = execute(f.runtime.clone(), abort).unwrap().snapshot.unwrap();
+    assert_eq!(result.head, destination);
+    assert!(result.rebase.is_none() && result.files.is_empty());
+
+    assert!(cherry_pick(&f, &[&first, &tip], None, picks()).is_err());
+    let pending = crate::rebase::state(&f.runtime, &f.root).unwrap().unwrap();
+    let apply = request(&f, RebaseAction::Continue { rebase: pending });
+    fs::write(f.root.join("file.txt"), "resolved\n").unwrap();
+    f.git(&["add", "--", "file.txt"]);
+    let result = execute(f.runtime.clone(), apply).unwrap().snapshot.unwrap();
+    assert!(result.rebase.is_none());
+    assert_eq!(f.git(&["rev-parse", "HEAD^^"]).trim(), destination);
+    assert_eq!(
+        f.git(&["show", "-s", "--format=%s", "HEAD^"]).trim(),
+        "Resolved cherry-pick"
+    );
+    assert_eq!(f.git(&["show", "HEAD:file.txt"]), "resolved\n");
+}
+
+#[test]
+fn cherry_pick_all_dropped_keeps_the_destination_tip_and_tree() {
+    use crate::rebase::PlanAction::Drop;
+    let (f, destination, first, tip) = fixture(false);
+    f.git(&["switch", "destination"]);
+    let result = cherry_pick(
+        &f,
+        &[&first, &tip],
+        None,
+        vec![(&tip, Drop), (&first, Drop)],
+    )
+    .unwrap()
+    .snapshot
+    .unwrap();
+    assert_eq!(result.head, destination);
+    assert!(result.rebase.is_none() && result.files.is_empty());
+}
+
+#[test]
+fn empty_conflict_resolution_cannot_squash_into_existing_history() {
+    use crate::rebase::PlanAction::{Pick, Squash};
+    let (f, destination, first, tip) = fixture(true);
+    f.git(&["switch", "destination"]);
+    assert!(cherry_pick(
+        &f,
+        &[&first, &tip],
+        None,
+        vec![(&first, Pick), (&tip, Squash)]
+    )
+    .is_err());
+    f.git(&["checkout", "--ours", "--", "file.txt"]);
+    f.git(&["add", "--", "file.txt"]);
+    let pending = crate::rebase::state(&f.runtime, &f.root).unwrap().unwrap();
+    let resume = || {
+        request(
+            &f,
+            RebaseAction::Continue {
+                rebase: pending.clone(),
+            },
+        )
+    };
+    let error = execute(f.runtime.clone(), resume()).err().unwrap();
+    assert!(error.contains("squash needs a replayed parent"));
+    assert_eq!(f.git(&["rev-parse", "HEAD"]).trim(), destination);
+    assert_eq!(f.git(&["rev-parse", "destination"]).trim(), destination);
+
+    fs::write(f.root.join("file.txt"), "resolved\n").unwrap();
+    f.git(&["add", "--", "file.txt"]);
+    let result = execute(f.runtime.clone(), resume())
+        .unwrap()
+        .snapshot
+        .unwrap();
+    assert!(result.rebase.is_none());
+    assert_eq!(f.git(&["rev-parse", "HEAD^"]).trim(), destination);
+    assert_eq!(f.git(&["show", "HEAD:last.txt"]), "last\n");
+}
