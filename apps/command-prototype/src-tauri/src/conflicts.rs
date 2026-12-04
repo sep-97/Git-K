@@ -13,6 +13,7 @@ pub(super) struct MergeIdentity {
     pub head: String,
     pub branch: String,
     pub merge: String,
+    pub rebase: Option<rebase::RebaseState>,
 }
 
 #[derive(Serialize)]
@@ -52,6 +53,13 @@ fn pending_target(runtime: &Runtime, identity: &MergeIdentity) -> Result<PathBuf
         return Err("The pending merge changed. Refresh and review it again.".into());
     }
     Ok(root)
+}
+
+fn conflict_target(runtime: &Runtime, identity: &MergeIdentity) -> Result<PathBuf, String> {
+    match &identity.rebase {
+        Some(state) => rebase::pending_target(runtime, &identity.path, &identity.head, &identity.branch, state),
+        None => pending_target(runtime, identity),
+    }
 }
 
 fn revision(value: impl Hash) -> String {
@@ -239,7 +247,7 @@ pub(super) fn read_conflict(
         .mutation
         .try_lock()
         .map_err(|_| "Another repository change is still running.")?;
-    inspect_path(runtime, &pending_target(runtime, identity)?, file, true)
+    inspect_path(runtime, &conflict_target(runtime, identity)?, file, true)
 }
 
 fn has_markers(contents: &str, marker_size: usize) -> bool {
@@ -293,7 +301,7 @@ pub(super) fn resolve_conflict(
         .mutation
         .try_lock()
         .map_err(|_| "Another repository change is still running.")?;
-    let root = pending_target(&runtime, &identity)?;
+    let root = conflict_target(&runtime, &identity)?;
     let view = inspect_path(&runtime, &root, &file, action == "edit")?;
     if view.revision != expected {
         return Err("The conflict or working file changed. Reopen it to review before applying a resolution.".into());

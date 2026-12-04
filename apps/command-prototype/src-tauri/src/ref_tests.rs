@@ -361,3 +361,6 @@ mod merge_tests;
 
 #[path = "conflict_tests.rs"]
 mod conflict_tests;
+
+#[path = "rebase_tests.rs"]
+mod rebase_tests;

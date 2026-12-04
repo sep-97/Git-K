@@ -33,7 +33,7 @@ async function run() {
           state: { path: '/merge-ui-fixture', branch: kind === 'detached' ? 'Detached HEAD' : 'main', head, merge_head: '', files: kind === 'dirty' ? [{ path: 'draft.txt', state: ' M', previous: null }] : [],
             commits: [{ sha: incoming, parents: [head], subject: 'Incoming topic', author: 'Fixture', age: 'now', refs: 'topic&literal' }, { sha: head, parents: [], subject: 'Current history', author: 'Fixture', age: 'now', refs: 'main' }],
             branches: [{ name: 'main', oid: head, kind: 'commit' }, { name: 'topic&literal', oid: incoming, kind: 'commit' }], tags: [] },
-          requests: [], steps: [], behavior: kind, panel: [],
+          requests: [], rebases: [], steps: [], behavior: kind, panel: [],
         };
         window.__TAURI_INTERNALS__ = { invoke: async (command, args) => {
           const fixture = window.mergeFixture;
@@ -57,6 +57,21 @@ async function run() {
               fixture.state.merge_head = ''; fixture.state.head = 'd'.repeat(40);
             }
             return { output: 'Fixture Git result', snapshot: structuredClone(fixture.state), refresh_error: null };
+          }
+          if (command === 'rebase_branch') {
+            const request = structuredClone(args.request);
+            fixture.rebases.push(request);
+            if (request.action === 'start') {
+              fixture.state.rebase = { branch_ref: 'refs/heads/main', original: head, onto: request.onto, stopped: head, managed: true };
+              fixture.state.head = request.onto;
+              fixture.state.branch = 'Detached HEAD';
+              fixture.state.files = [{ path: 'file.txt', state: 'UU', previous: null }];
+              throw 'Fixture rebase conflict';
+            }
+            fixture.state.rebase = null;
+            fixture.state.branch = 'main';
+            fixture.state.files = [];
+            return { output: 'Fixture rebase result', snapshot: structuredClone(fixture.state), refresh_error: null };
           }
           if (command !== 'merge_branch') throw `Unexpected fixture command: ${command}`;
           const request = args.request; fixture.requests.push(structuredClone(request));
@@ -190,8 +205,37 @@ async function run() {
       assert.equal(await page.getByRole('button', { name: /Merge into .*…/ }).isDisabled(), true);
       await page.close();
     }
+    page = await pageFor();
+    await page.getByRole('button', { name: 'Rebase main onto this commit…' }).click();
+    const startRebase = page.getByRole('dialog', { name: 'Start rebase' });
+    await startRebase.waitFor();
+    assert.match(await startRebase.textContent(), /b{40}/);
+    await page.keyboard.press('Escape');
+    assert.equal(await page.evaluate(() => window.mergeFixture.rebases.length), 0);
+    await page.getByRole('button', { name: 'Manage branch topic&literal' }).click();
+    await page.getByRole('button', { name: 'Rebase main onto topic&literal…' }).click();
+    await startRebase.getByRole('button', { name: 'Start rebase', exact: true }).click();
+    await page.getByRole('status').filter({ hasText: 'Rebase in progress on main' }).waitFor();
+    assert.equal(await page.getByRole('button', { name: 'Continue rebase…' }).isDisabled(), true);
+    await page.getByRole('button', { name: 'Abort rebase…' }).click();
+    const abortRebase = page.getByRole('dialog', { name: 'Abort rebase' });
+    await abortRebase.getByRole('button', { name: 'Cancel' }).click();
+    await page.getByRole('button', { name: 'file.txt', exact: true }).click();
+    const rebaseEditor = page.getByRole('dialog', { name: 'Resolve file.txt' });
+    await rebaseEditor.getByRole('textbox', { name: 'Output', exact: true }).fill('Resolved rebase\n');
+    await rebaseEditor.getByRole('button', { name: 'Save and stage output' }).click();
+    await page.getByRole('button', { name: 'Continue rebase…' }).click();
+    await page.getByRole('dialog', { name: 'Continue rebase' }).getByRole('button', { name: 'Continue rebase', exact: true }).click();
+    await page.getByRole('status').filter({ hasText: 'Git completed the rebase.' }).waitFor();
+    const rebases = await page.evaluate(() => window.mergeFixture.rebases);
+    assert.deepEqual(rebases.map(request => request.action), ['start', 'continue']);
+    assert.equal(rebases[0].source, 'topic&literal');
+    assert.equal(rebases[0].pivot, null);
+    assert.equal(rebases[1].rebase.stopped, 'a'.repeat(40));
+    await page.close();
+
     assert.deepEqual(errors, []);
-    console.log('Merge UI checks passed: graph and branch entry points, Cancel/Escape, reviewed arguments, collapsed panel, squash/draft preservation, conflict editing/continuation/abort, stale reviews, failed refresh and disabled states. IPC was stubbed; this is not native workflow evidence.');
+    console.log('Merge and rebase UI checks passed: graph and branch entry points, Cancel/Escape, reviewed arguments, collapsed panel, squash/draft preservation, conflict editing/continuation/abort, stale reviews, failed refresh, disabled states and rebase conflict continuation. IPC was stubbed; this is not native workflow evidence.');
   } finally {
     if (browser) await browser.close();
     server.kill();

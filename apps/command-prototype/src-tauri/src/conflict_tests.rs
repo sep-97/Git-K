@@ -35,6 +35,7 @@ fn identity(f: &Fixture) -> MergeIdentity {
         head: state.head,
         branch: state.branch,
         merge: state.merge_head,
+        rebase: None,
     }
 }
 
