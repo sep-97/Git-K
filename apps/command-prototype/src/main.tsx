@@ -3,13 +3,14 @@ import { createRoot } from 'react-dom/client';
 import { invoke } from '@tauri-apps/api/core';
 import { open } from '@tauri-apps/plugin-dialog';
 import './style.css';
+import { RebaseDialog, type RebaseDraft, type RebaseState } from './RebaseDialog';
 import { ConflictEditor, type ConflictView, type MergeIdentity, type MergeReview, type Resolution } from './ConflictEditor';
 
 type Commit = { sha: string; parents: string[]; subject: string; author: string; age: string; refs: string };
 type FileChange = { path: string; state: string; previous: string | null };
 type Side = 'staged' | 'unstaged';
 type LocalRef = { name: string; oid: string; kind: string };
-type Snapshot = { path: string; branch: string; head: string; merge_head: string; files: FileChange[]; commits: Commit[]; branches: LocalRef[]; tags: LocalRef[] };
+type Snapshot = { path: string; branch: string; head: string; merge_head: string; rebase: RebaseState | null; files: FileChange[]; commits: Commit[]; branches: LocalRef[]; tags: LocalRef[] };
 type RefAction = 'rename-branch' | 'delete-branch' | 'create-tag' | 'delete-tag' | 'checkout-commit';
 type RefDraft = { action: RefAction; name: string; original: string; oid: string; label: string; annotated: boolean; message: string; head: string; branch: string };
 type CommitOutcome = { output: string; snapshot: Snapshot | null; refresh_error: string | null };
@@ -108,6 +109,7 @@ function App() {
   const [refError, setRefError] = useState('');
   const refDialog = useRef<HTMLDialogElement>(null);
   const refInput = useRef<HTMLInputElement>(null);
+  const [rebaseDraft, setRebaseDraft] = useState<RebaseDraft | null>(null);
   const [mergeDraft, setMergeDraft] = useState<MergeDraft | null>(null);
   const [mergeError, setMergeError] = useState('');
   const mergeDialog = useRef<HTMLDialogElement>(null);
@@ -157,7 +159,7 @@ function App() {
     try {
       const data = await invoke<Snapshot>('open_repository', { path: value });
       if (draftPath.current !== data.path) { setSummary(''); setDescription(''); setAmend(null); draftPath.current = data.path; }
-      setRepo(data); setPath(data.path); if (data.merge_head) setTab('changes'); setSelected(''); setScope('Real output from the selected repository'); setTitle('Repository opened'); setDetail('Select a commit or a changed file. Every Git command is recorded in the activity panel below.');
+      setRepo(data); setPath(data.path); if (data.merge_head || data.rebase) setTab('changes'); setSelected(''); setScope('Real output from the selected repository'); setTitle('Repository opened'); setDetail('Select a commit or a changed file. Every Git command is recorded in the activity panel below.');
     }
     catch (e) { setError(String(e)); }
     finally { setBusy(''); }
@@ -253,9 +255,51 @@ function App() {
     const label = source?.name ?? commit?.subject ?? 'Pending merge';
     setMergeDraft({ path: repo.path, head: repo.head, branch: repo.branch, target: abort ? repo.merge_head : source?.oid ?? commit!.sha, source: source?.name ?? null, label, mode: 'normal', message: `Merge ${source?.name ?? commit?.sha.slice(0, 7) ?? ''} into ${repo.branch}`, abort });
   }
+  function beginRebase(destination: LocalRef | Commit) {
+    if (!repo || cannotRebase) return;
+    const source = 'oid' in destination ? destination : null;
+    const commit = 'sha' in destination ? destination : null;
+    setRefDraft(null);
+    setRebaseDraft({
+      action: 'start', path: repo.path, head: repo.head, branch: repo.branch,
+      onto: source?.oid ?? commit!.sha, source: source?.name ?? null,
+      label: source?.name ?? commit!.subject,
+    });
+  }
+  function reviewRebaseStep(action: 'continue' | 'abort' | 'skip') {
+    if (!repo?.rebase?.managed || busy) return;
+    setRebaseDraft({ action, path: repo.path, head: repo.head, branch: repo.branch, rebase: repo.rebase });
+  }
+  async function applyRebase(pivot: string | null) {
+    if (!rebaseDraft || busy) return;
+    const draft = rebaseDraft;
+    setBusy('Running rebase…'); setError(''); setNotice('');
+    selectionEpoch.current++;
+    setSelected('');
+    try {
+      const outcome = await invoke<CommitOutcome>('rebase_branch', { request: { ...draft, pivot } });
+      setRepo(outcome.snapshot);
+      setTitle(draft.action === 'abort' ? 'Rebase aborted' : 'Rebase result');
+      setScope('Actual Git result');
+      setDetail(outcome.output || 'Inspect the recorded Git commands in Action history.');
+      if (outcome.refresh_error) setError(`Git completed the action, but refreshing failed: ${outcome.refresh_error}. Reopen the repository.`);
+      else if (outcome.snapshot?.rebase) setTab('changes');
+      else setNotice(draft.action === 'abort' ? 'Git restored the pre-rebase state.' : 'Git completed the rebase.');
+    } catch (e) {
+      setError(String(e));
+      try {
+        const state = await invoke<Snapshot>('open_repository', { path: draft.path });
+        setRepo(state);
+        if (state.rebase) setTab('changes');
+      } catch (refresh) {
+        setRepo(null);
+        setError(`${String(e)}. Refresh failed: ${String(refresh)}. Reopen the repository.`);
+      }
+    } finally { setRebaseDraft(null); setBusy(''); }
+  }
   function pendingIdentity(): MergeIdentity | null {
-    if (!repo?.merge_head) return null;
-    return { path: repo.path, head: repo.head, branch: repo.branch, merge: repo.merge_head };
+    if (!repo || (!repo.merge_head && !repo.rebase?.managed)) return null;
+    return { path: repo.path, head: repo.head, branch: repo.branch, merge: repo.merge_head, rebase: repo.rebase ?? null };
   }
   async function openConflict(file: string) {
     const identity = pendingIdentity();
@@ -270,7 +314,7 @@ function App() {
   }
   async function openFinish() {
     const identity = pendingIdentity();
-    if (!identity || busy || hasConflicts) return;
+    if (!identity?.merge || busy || hasConflicts) return;
     setConflictError(''); setError(''); setBusy('Reviewing staged merge…');
     setFinish({ identity, review: null });
     try {
@@ -301,7 +345,7 @@ function App() {
       try {
         const state = await invoke<Snapshot>('open_repository', { path: identity.path });
         setRepo(state);
-        if (state.merge_head !== identity.merge || state.head !== identity.head || state.branch !== identity.branch) {
+        if (JSON.stringify(state.rebase ?? null) !== JSON.stringify(identity.rebase) || state.merge_head !== identity.merge || state.head !== identity.head || state.branch !== identity.branch) {
           setResolution(null); setFinish(null); setError(String(e));
         }
       } catch (refresh) { setConflictError(`${String(e)}. Refresh failed: ${String(refresh)}`); }
@@ -400,7 +444,9 @@ function App() {
   const active = operations.filter(op => op.status === 'running').length;
   const stagedCount = repo?.files.filter(file => !isConflict(file) && file.state !== '??' && file.state[0] !== ' ').length || 0;
   const hasConflicts = repo?.files.some(isConflict) || false;
-  const cannotMerge = !!busy || !!amend || hasConflicts || !!repo?.merge_head || !repo?.head || repo.branch === 'Detached HEAD' || repo.files.some(file => file.state !== '??');
+  const cannotMerge = !!busy || !!amend || hasConflicts || !!repo?.merge_head || !!repo?.rebase || !repo?.head || repo.branch === 'Detached HEAD' || repo.files.some(file => file.state !== '??');
+  const cannotRebase = cannotMerge || !!repo?.files.length;
+  const hasUnstaged = repo?.files.some(file => file.state[1] !== ' ') ?? false;
   const staleMerge = !!mergeDraft && (mergeDraft.path !== repo?.path || mergeDraft.head !== repo?.head || mergeDraft.branch !== repo?.branch || (mergeDraft.abort ? mergeDraft.target !== repo?.merge_head : !!repo?.merge_head || (!!mergeDraft.source && repo?.branches.find(branch => branch.name === mergeDraft.source)?.oid !== mergeDraft.target)));
   const staleAmend = !!amend && (amend.head !== repo?.head || amend.branch !== repo?.branch);
   const selectedCommit = repo?.commits.find(commit => commit.sha === selected);
@@ -415,24 +461,36 @@ function App() {
     <div className="question"><span className="question-dot"/><span><strong>From changes to commits.</strong> Stage files, write a message and see the actual Git commands and results.</span><span className="read-only-tag">Commits include staged changes only</span></div>
     {error && <div className="error-banner" role="alert"><span>{error}</span><button onClick={() => setError('')} aria-label="Dismiss message"><Icon name="close" size={14}/></button></div>}
     {notice && <div className="notice-banner" role="status"><Icon name="check" size={15}/><span>{notice}</span></div>}
-    {repo?.branch === 'Detached HEAD' && <div className="detached-banner" role="note"><div><strong>Detached HEAD · <code>{repo.head}</code></strong><span>New commits are not attached to a branch. Create a branch at this HEAD to keep them reachable. Save this commit ID before leaving; reflog recovery is temporary.</span></div><button disabled={!!busy || !!amend || hasConflicts} onClick={() => beginBranch()}>Create branch at HEAD</button></div>}
+    {repo?.branch === 'Detached HEAD' && !repo.rebase && <div className="detached-banner" role="note"><div><strong>Detached HEAD · <code>{repo.head}</code></strong><span>New commits are not attached to a branch. Create a branch at this HEAD to keep them reachable. Save this commit ID before leaving; reflog recovery is temporary.</span></div><button disabled={!!busy || !!amend || hasConflicts} onClick={() => beginBranch()}>Create branch at HEAD</button></div>}
     {repo?.merge_head && <div className="detached-banner" role="status"><div><strong>Merge in progress on {repo.branch}</strong><span>{hasConflicts ? 'Open an unresolved file to review and stage its resolution.' : 'Review the staged result and finish the merge.'}</span><code>{repo.merge_head}</code></div><div className="merge-banner-actions"><button disabled={!!busy || !!amend || hasConflicts} onClick={() => void openFinish()}>Finish merge…</button><button disabled={!!busy || !!amend} onClick={() => beginMerge(undefined, undefined, true)}>Abort merge…</button></div></div>}
+    {repo?.rebase && <div className="detached-banner" role="status">
+      <div>
+        <strong>Rebase in progress {repo.rebase.branch_ref && `on ${repo.rebase.branch_ref.replace(/^refs\/heads\//, '')}`}</strong>
+        <span>{!repo.rebase.managed ? 'Continue or abort this operation in Git.' : hasConflicts ? 'Resolve and stage each conflicted file. Current is the rebased history. Incoming is the commit being replayed.' : 'Review staged changes before continuing.'}</span>
+        {repo.rebase.stopped && <code>{repo.rebase.stopped}</code>}
+      </div>
+      {repo.rebase.managed && <div className="merge-banner-actions">
+        <button disabled={!!busy || hasConflicts || hasUnstaged} onClick={() => reviewRebaseStep('continue')}>Continue rebase…</button>
+        <button disabled={!!busy || !repo.rebase.stopped || !!repo.files.length} onClick={() => reviewRebaseStep('skip')}>Skip commit…</button>
+        <button disabled={!!busy} onClick={() => reviewRebaseStep('abort')}>Abort rebase…</button>
+      </div>}
+    </div>}
     <div className="workspace">
       <aside className="sidebar"><div className="sidebar-repo"><div className="repo-avatar">{repoName.slice(0, 1).toUpperCase()}</div><div><strong>{repoName}</strong><small>{repo ? 'Repository connected' : 'Open a folder to begin'}</small></div></div><div className="section-label">WORKSPACE</div><button className={`side-action ${tab === 'history' ? 'active' : ''}`} onClick={() => setTab('history')}><Icon name="history"/>Commit history<span>{repo?.commits.length || 0}</span></button><button className={`side-action ${tab === 'changes' ? 'active' : ''}`} onClick={() => setTab('changes')}><Icon name="file"/>Working changes<span>{repo?.files.length || 0}</span></button><div className="section-label">LOCAL BRANCHES <span>{repo?.branches.length || 0}</span></div>
-        <button className="new-branch" disabled={!repo?.head || !!busy || !!amend || hasConflicts} onClick={() => beginBranch()}><Icon name="branch" size={14}/>New branch</button>
+        <button className="new-branch" disabled={!repo?.head || !!busy || !!amend || hasConflicts || !!repo?.rebase} onClick={() => beginBranch()}><Icon name="branch" size={14}/>New branch</button>
         {amend && <p className="branch-hint">Cancel amend before changing branches.</p>}
-        {repo?.branches.map(branch => <div className={`branch-item ${branch.name === repo.branch ? 'current' : ''}`} key={branch.name}><Icon name="branch" size={15}/><span title={`${branch.name} · ${branch.oid}`}>{branch.name}</span>{branch.name === repo.branch ? <span className="current-dot"/> : <button aria-label={`Checkout ${branch.name}`} disabled={!!busy || !!amend || hasConflicts} onClick={() => void changeBranch(branch.name, null, true)}>Checkout</button>}<button aria-label={`Manage branch ${branch.name}`} disabled={!!busy || !!amend || hasConflicts} onClick={() => beginRef('rename-branch', branch)}>⋯</button></div>)}
+        {repo?.branches.map(branch => <div className={`branch-item ${branch.name === repo.branch ? 'current' : ''}`} key={branch.name}><Icon name="branch" size={15}/><span title={`${branch.name} · ${branch.oid}`}>{branch.name}</span>{branch.name === repo.branch ? <span className="current-dot"/> : <button aria-label={`Checkout ${branch.name}`} disabled={!!busy || !!amend || hasConflicts || !!repo.rebase} onClick={() => void changeBranch(branch.name, null, true)}>Checkout</button>}<button aria-label={`Manage branch ${branch.name}`} disabled={!!busy || !!amend || hasConflicts || !!repo?.rebase} onClick={() => beginRef('rename-branch', branch)}>⋯</button></div>)}
         <div className="section-label">LOCAL TAGS <span>{repo?.tags.length || 0}</span></div>
-        <button className="new-branch" disabled={!repo?.head || !!busy || !!amend || hasConflicts} onClick={() => beginRef('create-tag')}>New tag</button>
-        {repo?.tags.map(tag => <div className="tag-item" key={tag.name}><button className="tag-select" aria-label={`Inspect tag ${tag.name}`} disabled={!!busy} onClick={() => void inspectTag(tag)} title={`${tag.name} · ${tag.oid}`}><span>{tag.name}</span><small>{tag.kind === 'tag' ? 'annotated' : tag.kind}</small></button><button aria-label={`Delete local tag ${tag.name}`} disabled={!!busy || !!amend || hasConflicts} onClick={() => beginRef('delete-tag', tag)}>×</button></div>)}<div className="sidebar-bottom"><div className="section-label">THIS BUILD</div><p>Real repository data.<br/>Stage, unstage and commit.<br/>In-memory action history.</p><small>Prototype only. Remote actions and interactive shells are not implemented.</small></div></aside>
-      <main className={`main-panel ${repo && tab === 'changes' ? 'changes-mode' : ''}`}><div className="panel-heading"><div><h1>{tab === 'history' ? 'Commit history' : 'Working changes'}</h1><span>{repo?.branch ? <><Icon name="branch" size={13}/>{repo.branch}</> : 'Choose a repository'}</span></div><div className="count-pill">{tab === 'history' ? `${repo?.commits.length || 0} loaded` : `${repo?.files.length || 0} changes`}</div></div>{busy && <div className="loading-line">{busy}</div>}{repo ? tab === 'history' ? <Graph commits={repo.commits} selected={selected} onSelect={commit => void inspectCommit(commit)}/> : <><Changes files={repo.files} selected={selected} busy={!!busy} onSelect={(file, side) => void inspectFile(file, side)} onChange={(file, stage) => void changeIndex(file, stage)} onConflict={repo.merge_head ? file => void openConflict(file) : undefined}/><form className={`commit-composer ${amend ? 'amending' : ''}`} onSubmit={event => { event.preventDefault(); void commitStaged(); }} onKeyDown={event => { if (event.key === 'Escape' && amend) { event.preventDefault(); cancelAmend(); } }} aria-label={amend ? 'Amend latest commit' : 'Create commit'}>
+        <button className="new-branch" disabled={!repo?.head || !!busy || !!amend || hasConflicts || !!repo?.rebase} onClick={() => beginRef('create-tag')}>New tag</button>
+        {repo?.tags.map(tag => <div className="tag-item" key={tag.name}><button className="tag-select" aria-label={`Inspect tag ${tag.name}`} disabled={!!busy} onClick={() => void inspectTag(tag)} title={`${tag.name} · ${tag.oid}`}><span>{tag.name}</span><small>{tag.kind === 'tag' ? 'annotated' : tag.kind}</small></button><button aria-label={`Delete local tag ${tag.name}`} disabled={!!busy || !!amend || hasConflicts || !!repo?.rebase} onClick={() => beginRef('delete-tag', tag)}>×</button></div>)}<div className="sidebar-bottom"><div className="section-label">THIS BUILD</div><p>Real repository data.<br/>Stage, unstage and commit.<br/>In-memory action history.</p><small>Prototype only. Remote actions and interactive shells are not implemented.</small></div></aside>
+      <main className={`main-panel ${repo && tab === 'changes' ? 'changes-mode' : ''}`}><div className="panel-heading"><div><h1>{tab === 'history' ? 'Commit history' : 'Working changes'}</h1><span>{repo?.branch ? <><Icon name="branch" size={13}/>{repo.branch}</> : 'Choose a repository'}</span></div><div className="count-pill">{tab === 'history' ? `${repo?.commits.length || 0} loaded` : `${repo?.files.length || 0} changes`}</div></div>{busy && <div className="loading-line">{busy}</div>}{repo ? tab === 'history' ? <Graph commits={repo.commits} selected={selected} onSelect={commit => void inspectCommit(commit)}/> : <><Changes files={repo.files} selected={selected} busy={!!busy} onSelect={(file, side) => void inspectFile(file, side)} onChange={(file, stage) => void changeIndex(file, stage)} onConflict={repo.merge_head || repo.rebase?.managed ? file => void openConflict(file) : undefined}/>{!repo.rebase && <form className={`commit-composer ${amend ? 'amending' : ''}`} onSubmit={event => { event.preventDefault(); void commitStaged(); }} onKeyDown={event => { if (event.key === 'Escape' && amend) { event.preventDefault(); cancelAmend(); } }} aria-label={amend ? 'Amend latest commit' : 'Create commit'}>
           <div className="composer-heading"><strong>{amend ? 'Amend latest commit' : 'New commit'}</strong><span>{stagedCount} staged file{stagedCount === 1 ? '' : 's'}</span>{!amend && <button type="button" disabled={!!busy || !repo.head || hasConflicts || !!repo.merge_head} onClick={() => void beginAmend()}>Amend latest</button>}</div>
           {amend && <div className="amend-warning" role="note"><strong>Replacing {amend.head.slice(0, 7)} on {amend.branch}.</strong> This rewrites history, including if already pushed. Coordinate shared history before updating. Includes any staged changes; unstaged files stay in place.{staleAmend && <strong className="stale-amend">Branch or HEAD changed. Cancel amend and review the repository before starting again.</strong>}</div>}
           <input ref={summaryInput} aria-label="Commit summary" placeholder="Commit summary (required)" value={summary} disabled={!!busy} onChange={event => setSummary(event.target.value)}/>
           <textarea aria-label="Commit description" placeholder="Description (optional)" rows={2} value={description} disabled={!!busy} onChange={event => setDescription(event.target.value)}/>
           <div className="composer-actions"><small>{repo.merge_head ? 'Use Finish merge to commit the staged resolution.' : hasConflicts ? 'Resolve conflicts before committing.' : amend ? 'Keeps the original author. Uses configured hooks and signing.' : stagedCount ? 'Uses configured identity, hooks and signing.' : 'Stage a file to create a commit.'}</small><div className="composer-buttons">{amend && <button type="button" disabled={!!busy} onClick={cancelAmend}>Cancel amend</button>}<button className="accent-button" type="submit" disabled={!!busy || (!amend && !stagedCount) || hasConflicts || !!repo.merge_head || staleAmend || !summary.trim()}><Icon name="check" size={14}/>{amend ? 'Update latest commit' : 'Commit staged'}</button></div></div>
-        </form></> : <div className="empty"><div className="empty-icon"><Icon name="branch" size={34}/></div><h2>A clear view of your Git work</h2><p>Open an existing repository, or create a disposable demo to explore branches, changes and recorded commands.</p><button className="accent-button" onClick={() => void demo()} disabled={!!busy}>Create demo workspace</button></div>}</main>
-      <section className="detail-panel"><div className="detail-heading"><span className="eyebrow">INSPECTOR</span><h2 title={title}>{title}</h2><small>{scope}</small>{selectedCommit && <div className="reference-shortcuts"><button className="branch-from-commit" disabled={cannotMerge || selectedCommit.sha === repo?.head} title={cannotMerge ? 'Check out a branch and clear tracked changes or pending operations before merging.' : 'Merge this commit into the current branch'} onClick={() => beginMerge(undefined, selectedCommit)}>Merge into {repo?.branch}…</button><button className="branch-from-commit" disabled={!!busy || !!amend || hasConflicts || (repo?.branch === 'Detached HEAD' && selectedCommit.sha === repo.head)} onClick={() => beginRef('checkout-commit', undefined, selectedCommit)}>Check out commit…</button><button className="branch-from-commit" disabled={!!busy || !!amend || hasConflicts} onClick={() => beginBranch(selectedCommit)}><Icon name="branch" size={13}/>Create branch here</button><button className="branch-from-commit" disabled={!!busy || !!amend || hasConflicts} onClick={() => beginRef('create-tag', undefined, selectedCommit)}>Create tag here</button></div>}</div><Diff text={detail}/></section>
+        </form>}</> : <div className="empty"><div className="empty-icon"><Icon name="branch" size={34}/></div><h2>A clear view of your Git work</h2><p>Open an existing repository, or create a disposable demo to explore branches, changes and recorded commands.</p><button className="accent-button" onClick={() => void demo()} disabled={!!busy}>Create demo workspace</button></div>}</main>
+      <section className="detail-panel"><div className="detail-heading"><span className="eyebrow">INSPECTOR</span><h2 title={title}>{title}</h2><small>{scope}</small>{selectedCommit && <div className="reference-shortcuts"><button className="branch-from-commit" disabled={cannotMerge || selectedCommit.sha === repo?.head} title={cannotMerge ? 'Check out a branch and clear tracked changes or pending operations before merging.' : 'Merge this commit into the current branch'} onClick={() => beginMerge(undefined, selectedCommit)}>Merge into {repo?.branch}…</button><button className="branch-from-commit" disabled={cannotRebase || selectedCommit.sha === repo?.head} onClick={() => beginRebase(selectedCommit)}>Rebase {repo?.branch} onto this commit…</button><button className="branch-from-commit" disabled={!!busy || !!amend || hasConflicts || !!repo?.rebase || (repo?.branch === 'Detached HEAD' && selectedCommit.sha === repo.head)} onClick={() => beginRef('checkout-commit', undefined, selectedCommit)}>Check out commit…</button><button className="branch-from-commit" disabled={!!busy || !!amend || hasConflicts || !!repo?.rebase} onClick={() => beginBranch(selectedCommit)}><Icon name="branch" size={13}/>Create branch here</button><button className="branch-from-commit" disabled={!!busy || !!amend || hasConflicts || !!repo?.rebase} onClick={() => beginRef('create-tag', undefined, selectedCommit)}>Create tag here</button></div>}</div><Diff text={detail}/></section>
     </div>
     <section className={`activity ${panel ? 'expanded' : 'collapsed'}`}><div className="activity-heading"><button className="activity-toggle" onClick={togglePanel}><Icon name="terminal" size={17}/><strong>Action history</strong><span className="recording-dot"/><span>{operations.length} Git commands recorded</span><span className="collapse-glyph">{panel ? '⌄' : '⌃'}</span></button><div className="activity-tools"><button onClick={() => void watch()} disabled={!repo || !!busy} className={watching ? 'watching' : ''}><Icon name={watching ? 'stop' : 'play'} size={13}/>{watching ? 'Stop remaining checks' : 'Run 8 live checks'}</button><button onClick={() => void fail()} disabled={!repo || !!busy}>Show a real failure</button></div></div>{panel && <div className="activity-body"><div className="operation-list">{operations.slice(0, 150).map(operation => <div className={`operation ${operation.status}`} key={operation.id}><button className="operation-heading" onClick={() => setExpanded(expanded === operation.id ? null : operation.id)}><span className="operation-symbol">{operation.status === 'completed' ? '✓' : operation.status === 'failed' ? '×' : '◌'}</span><time>{new Date(operation.timestamp).toLocaleTimeString([], { hour12: false })}</time><code title={operation.command}>{operation.command}</code><span className="operation-result">{operation.end || 'running'}</span><Icon name="arrow" size={12}/></button>{expanded === operation.id && <div className="operation-output"><div className="recorded-command"><code>{operation.command}</code></div><div className="cwd">{operation.cwd}</div><pre>{operation.output || '(No output)'}</pre></div>}</div>)}{!operations.length && <div className="activity-empty">Commands will appear here when you open a repository.</div>}{operations.length > 150 && <div className="preview-limit">Showing the latest 150 commands in the panel. This session retains all recorded events in memory.</div>}</div><div className="activity-context"><span className="eyebrow">LOCAL ACTIVITY</span>{local.map(event => <p key={event.seq}>{event.text}</p>)}<div className="session-stats"><span>{active} running</span><span>{failed} failed</span><span>{events.length} events</span></div></div></div>}</section>
     <dialog ref={branchDialog} className="branch-dialog" onCancel={event => { event.preventDefault(); if (!busy) setBranchDraft(null); }} aria-labelledby="branch-dialog-title">
@@ -460,6 +518,7 @@ function App() {
         {refDraft.action === 'delete-tag' && <p className="delete-warning">Delete the local tag <strong>{refDraft.original}</strong>? Its annotation/signature reference will be removed locally. Remote tags stay unchanged.</p>}
         {refError && <p className="branch-dialog-error" role="alert">{refError}</p>}
         {staleRef && <p className="branch-dialog-error" role="alert">The source branch, HEAD or selected reference changed. Cancel and review the refreshed repository.</p>}
+        {refDraft.action === 'rename-branch' && refDraft.original !== repo?.branch && <button type="button" disabled={cannotRebase || staleRef} onClick={() => beginRebase({ name: refDraft.original, oid: refDraft.oid, kind: 'commit' })}>Rebase {repo?.branch} onto {refDraft.original}…</button>}
         {refDraft.action === 'rename-branch' && refDraft.original !== repo?.branch && <button type="button" disabled={cannotMerge || staleRef} onClick={() => beginMerge({ name: refDraft.original, oid: refDraft.oid, kind: 'commit' })}>Merge into {repo?.branch}…</button>}
         <div className="branch-dialog-actions">{refDraft.action === 'rename-branch' && <button type="button" className="delete-link" disabled={!!busy || refDraft.original === repo?.branch || staleRef} onClick={() => { setRefError(''); setRefDraft({ ...refDraft, action: 'delete-branch' }); }}>Delete branch…</button>}<button type="button" disabled={!!busy} onClick={() => setRefDraft(null)}>Cancel</button><button type="submit" className={refDeleting ? 'danger-button' : 'accent-button'} disabled={!!busy || staleRef || (refNeedsName && !refDraft.name.trim()) || (refDraft.action === 'rename-branch' && refDraft.name === refDraft.original) || (refDraft.action === 'create-tag' && refDraft.annotated && !refDraft.message.trim())}>{busy ? 'Working…' : refDraft.action === 'checkout-commit' ? 'Check out detached HEAD' : refDraft.action === 'rename-branch' ? 'Rename branch' : refDraft.action === 'create-tag' ? 'Create tag' : refDraft.action === 'delete-tag' ? 'Delete local tag' : 'Delete local branch'}</button></div>
       </form>}
@@ -500,6 +559,7 @@ function App() {
         <div className="branch-dialog-actions"><button type="button" autoFocus disabled={!!busy} onClick={() => setMergeDraft(null)}>Cancel</button><button type="submit" className={mergeDraft.abort ? 'danger-button' : 'accent-button'} disabled={!!busy || staleMerge || (!mergeDraft.abort && mergeDraft.mode !== 'squash' && !mergeDraft.message.trim())}>{busy ? 'Working…' : mergeDraft.abort ? 'Abort merge' : mergeDraft.mode === 'squash' ? 'Squash into staging' : 'Merge'}</button></div>
       </form>}
     </dialog>
+    {rebaseDraft && <RebaseDialog draft={rebaseDraft} commits={repo?.commits ?? []} busy={!!busy} onCancel={() => setRebaseDraft(null)} onApply={pivot => void applyRebase(pivot)}/>}
     <footer><div><span className="footer-dot"/>{busy || (watching ? 'Live repository checks are running' : 'Ready')}<span className="footer-separator">/</span><Icon name="branch" size={12}/>{repo?.branch || 'No repository'}</div><div>Local session only<span className="footer-separator">/</span>Merge workflow prototype</div></footer>
   </div>;
 }

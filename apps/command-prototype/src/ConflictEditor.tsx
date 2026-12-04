@@ -1,6 +1,7 @@
 import { useRef, useState } from 'react';
+import type { RebaseState } from './RebaseDialog';
 
-export type MergeIdentity = { path: string; head: string; branch: string; merge: string };
+export type MergeIdentity = { path: string; head: string; branch: string; merge: string; rebase: RebaseState | null };
 export type MergeReview = { revision: string; summary: string; message: string };
 export type ConflictView = {
   file: string;

@@ -2,6 +2,8 @@
 
 use serde::Serialize;
 #[cfg(any(feature = "desktop", test))]
+mod rebase;
+#[cfg(any(feature = "desktop", test))]
 mod conflicts;
 #[cfg(any(feature = "desktop", test))]
 use conflicts::*;
@@ -26,6 +28,8 @@ struct Runtime {
     #[cfg(feature = "desktop")]
     watch: Arc<AtomicBool>,
     mutation: Arc<Mutex<()>>,
+    #[cfg(any(feature = "desktop", test))]
+    rebases: Arc<rebase::RebaseSessions>,
 }
 struct GitOutput { status: std::process::ExitStatus, stdout: String, stderr: String, #[cfg(any(feature = "desktop", test))] stdout_bytes: Vec<u8> }
 impl GitOutput {
@@ -162,7 +166,7 @@ struct Commit { sha: String, parents: Vec<String>, subject: String, author: Stri
 #[derive(Serialize)]
 struct LocalRef { name: String, oid: String, kind: String }
 #[derive(Serialize)]
-struct Snapshot { path: String, branch: String, head: String, merge_head: String, files: Vec<FileChange>, commits: Vec<Commit>, branches: Vec<LocalRef>, tags: Vec<LocalRef> }
+struct Snapshot { path: String, branch: String, head: String, merge_head: String, #[cfg(any(feature = "desktop", test))] rebase: Option<rebase::RebaseState>, files: Vec<FileChange>, commits: Vec<Commit>, branches: Vec<LocalRef>, tags: Vec<LocalRef> }
 #[derive(Serialize)]
 struct CommitOutcome { output: String, snapshot: Option<Snapshot>, refresh_error: Option<String> }
 #[derive(Clone, serde::Deserialize)]
@@ -358,7 +362,7 @@ fn snapshot(runtime: Runtime, input: String) -> Result<Snapshot, String> {
         }).collect()
     } else { Vec::new() };
     let merge_head = merge_head(&runtime, &path)?;
-    Ok(Snapshot { path: display_path(&path), branch: if branch.trim().is_empty() { "Detached HEAD".into() } else { branch.trim().into() }, head: head.trim().into(), merge_head, files, commits, branches, tags })
+    Ok(Snapshot { path: display_path(&path), branch: if branch.trim().is_empty() { "Detached HEAD".into() } else { branch.trim().into() }, head: head.trim().into(), merge_head, #[cfg(any(feature = "desktop", test))] rebase: rebase::state(&runtime, &path)?, files, commits, branches, tags })
 }
 #[cfg(feature = "desktop")]
 #[tauri::command]
@@ -464,6 +468,9 @@ fn commit_target(runtime: &Runtime, path: &str, expected_head: &str, expected_br
     operation_target(runtime, path, expected_head, expected_branch, false)
 }
 fn operation_target(runtime: &Runtime, path: &str, expected_head: &str, expected_branch: &str, allow_merge: bool) -> Result<PathBuf, String> {
+    operation_target_allowing(runtime, path, expected_head, expected_branch, allow_merge.then_some("MERGE_HEAD"))
+}
+fn operation_target_allowing(runtime: &Runtime, path: &str, expected_head: &str, expected_branch: &str, allowed: Option<&str>) -> Result<PathBuf, String> {
     let requested = repository(path)?;
     let root = PathBuf::from(runtime.git(&requested, &["rev-parse", "--show-toplevel"])?.trim());
     let head = runtime.git(&root, &["rev-parse", "--revs-only", "HEAD"])?;
@@ -471,11 +478,11 @@ fn operation_target(runtime: &Runtime, path: &str, expected_head: &str, expected
     let branch = if branch.trim().is_empty() { "Detached HEAD" } else { branch.trim() };
     if head.trim() != expected_head || branch != expected_branch { return Err("The current branch or HEAD changed since this view was loaded. Review the refreshed repository and reopen any amend or branch dialog before trying again.".into()); }
     for marker in ["MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "rebase-merge", "rebase-apply", "sequencer"] {
-        if allow_merge && marker == "MERGE_HEAD" { continue; }
+        if allowed == Some(marker) { continue; }
         let marker_path = runtime.git(&root, &["rev-parse", "--git-path", marker])?;
         if root.join(marker_path.trim()).exists() { return Err("An unfinished merge, rebase, cherry-pick or revert needs its own continuation workflow. Finish it outside this prototype before changing branches or committing.".into()); }
     }
-    if !allow_merge && changes(runtime, &root)?.iter().any(conflicted) { return Err("Resolve repository conflicts before changing branches or committing.".into()); }
+    if allowed.is_none() && changes(runtime, &root)?.iter().any(conflicted) { return Err("Resolve repository conflicts before changing branches or committing.".into()); }
     Ok(root)
 }
 fn execute_commit(runtime: Runtime, path: String, expected_head: String, expected_branch: String, summary: String, description: String, amend: bool) -> Result<CommitOutcome, String> {
@@ -725,7 +732,7 @@ async fn create_demo(runtime: tauri::State<'_, Runtime>) -> Result<String, Strin
 #[cfg(feature = "desktop")]
 fn main() {
     tauri::Builder::default().plugin(tauri_plugin_dialog::init()).manage(Runtime::default())
-        .invoke_handler(tauri::generate_handler![initial_path, record_interface, journal, open_repository, inspect_file, change_index, latest_message, create_commit, change_branch, merge_branch, inspect_conflict, apply_conflict, review_pending_merge, complete_pending_merge, edit_reference, inspect_tag, inspect_commit, watch_repository, stop_watch, demonstrate_failure, create_demo])
+        .invoke_handler(tauri::generate_handler![initial_path, record_interface, journal, open_repository, inspect_file, change_index, latest_message, create_commit, change_branch, merge_branch, rebase::rebase_branch, inspect_conflict, apply_conflict, review_pending_merge, complete_pending_merge, edit_reference, inspect_tag, inspect_commit, watch_repository, stop_watch, demonstrate_failure, create_demo])
         .run(tauri::generate_context!()).expect("Could not launch Git-K prototype");
 }
 
