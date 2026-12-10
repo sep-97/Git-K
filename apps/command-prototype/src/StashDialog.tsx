@@ -1,4 +1,5 @@
 import { invoke } from '@tauri-apps/api/core';
+import { RestoreStashFiles, type ToolAction } from './RepositoryTools';
 import { useEffect, useRef, useState } from 'react';
 
 type StashEntry = { selector: string; oid: string; subject: string };
@@ -6,13 +7,14 @@ export type StashAction =
   | { action: 'create'; message: string; untracked: boolean }
   | { action: 'apply' | 'pop' | 'drop'; entry: StashEntry };
 
-export function StashDialog({ path, creating, busy, blocked, onClose, onAction }: {
+export function StashDialog({ path, creating, busy, blocked, onClose, onAction, onToolAction }: {
   path: string;
   creating: boolean;
   busy: boolean;
   blocked: boolean;
   onClose: () => void;
   onAction: (action: StashAction) => void;
+  onToolAction: (action: ToolAction) => Promise<string>;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const [entries, setEntries] = useState<StashEntry[] | null>(null);
@@ -68,6 +70,7 @@ export function StashDialog({ path, creating, busy, blocked, onClose, onAction }
           {entries?.map(item => <option key={item.selector} value={item.selector}>{item.selector} · {item.subject}</option>)}
         </select>
         {entry && <pre className="stash-preview" aria-label="Stash patch">{preview === null ? (error ? 'Preview unavailable' : 'Loading patch…') : preview || 'Empty patch'}</pre>}
+        {entry && !confirmDrop && <RestoreStashFiles key={entry.oid} path={path} oid={entry.oid} disabled={blocked || busy} onRun={onToolAction}/>}
         {confirmDrop && <p className="branch-explanation">Delete {entry?.selector} from the stash list?</p>}
       </>}
       {error && <p className="branch-dialog-error" role="alert">{error}</p>}

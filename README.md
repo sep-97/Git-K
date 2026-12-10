@@ -4,7 +4,7 @@ A planned Tauri + Rust + React/TypeScript desktop Git manager targeting GitKrake
 
 ## Current state
 
-The December 10, 2026 checkpoint is **Phase C, item 021**. The [history actions prototype](apps/command-prototype/README.md#reset-revert-and-restore-historical-files) adds soft, mixed and hard reset, single-commit revert, and restoration of selected historical files into the working tree and index. Native desktop validation and production decision gates remain open.
+The runnable prototype includes 20 additional workflows for synchronization, repository management, graph exploration, diagnostics and preferences. [Workflow inventory and validation](apps/command-prototype/README.md#repository-and-interface-workflows)
 
 The user requested reviewed integration of all local branches into `main`. The [integration review](docs/reviews/main-integration.md) accounts for every branch, the separate Standards/Spec reviews, the corrected command-display issue and validation. Source placement in `main` does not change the prototype status or close production decision gates.
 

@@ -100,3 +100,85 @@
   overflow: auto;
   white-space: pre;
 }
+
+.tool-dialog { width: min(660px, 94vw); }
+.tool-dialog-heading { display: flex; justify-content: space-between; align-items: center; gap: 12px; }
+.tool-dialog-heading h2 { margin: 0; }
+.tool-form { border: 0; min-width: 0; margin: 14px 0; padding: 0; }
+.tool-form legend { font-weight: 600; }
+.branch-dialog .tool-field { display: grid; gap: 6px; margin: 12px 0; min-width: 0; }
+.branch-dialog .tool-checkbox { display: flex; gap: 8px; align-items: center; }
+.tool-fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+.tool-fields.search-fields { grid-template-columns: minmax(0, 1fr) auto; }
+.tool-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 12px 0; }
+.tool-metadata { display: grid; grid-template-columns: max-content 1fr; gap: 8px; font-size: 12px; }
+.tool-metadata dd { margin: 0; overflow-wrap: anywhere; white-space: pre-wrap; }
+.tool-review, .tool-config { border-top: 1px solid #47516a; padding-top: 8px; margin-top: 12px; }
+.tool-review p { font-weight: 600; }
+.tool-output { font: var(--output-size, 11px)/1.6 Consolas, monospace; overflow: auto; max-height: 36vh; padding: 12px; border: 1px solid #47516a; }
+.tool-stash-files { margin: 12px 0; }
+.tool-stash-files .historical-files { margin: 10px 0; }
+.search-results { max-height: 40vh; margin: 12px 0; padding: 0; list-style: none; overflow: auto; }
+.search-results button { width: 100%; justify-content: flex-start; text-align: left; margin: 2px 0; }
+.search-results button[aria-current] { border-color: #aa96ff; }
+.graph-tools { align-items: baseline; }
+.graph-filters { padding: 7px; display: grid; gap: 8px; }
+.graph-filters > label { display: grid; gap: 6px; }
+.graph-filters fieldset { display: flex; flex-wrap: wrap; gap: 8px; margin: 0; border: 1px solid #47516a; border-radius: 4px; }
+.graph-filters fieldset label { display: flex; gap: 4px; align-items: center; }
+.graph-tools summary, .tool-form summary { cursor: pointer; font-size: 12px; }
+.activity-filters { display: flex; flex-wrap: wrap; gap: 7px 12px; align-items: baseline; padding: 5px 16px; border-bottom: 1px solid #293142; }
+.activity-filters label { display: flex; align-items: baseline; gap: 6px; font-size: 11px; }
+.activity-filters select, .activity-filters input, .graph-filters select { color: inherit; background: transparent; padding: 4px 6px; font: inherit; border: 1px solid #47516a; border-radius: 4px; }
+.activity-filters option, .graph-filters option { color: CanvasText; background: Canvas; }
+.app { --output-size: 11px; }
+.app[data-output-size="compact"] { --output-size: 10px; }
+.app[data-output-size="large"] { --output-size: 14px; }
+.app .diff-code, .app .operation-output pre, .app .stash-preview { font-size: var(--output-size); }
+.app .operation-output pre { white-space: pre; }
+.app[data-wrap="true"] .code-line { min-width: 0; }
+.app[data-wrap="true"] .code-line > span:last-child, .app[data-wrap="true"] .operation-output pre,
+.app[data-wrap="true"] .tool-output, .app[data-wrap="true"] .stash-preview { white-space: pre-wrap; overflow-wrap: anywhere; }
+.app[data-activity-size="compact"] .activity.expanded { height: min(180px, 40vh); }
+.app[data-activity-size="tall"] .activity.expanded { height: min(390px, 45vh); }
+
+.app[data-theme="dark"], .app[data-theme="system"] { color-scheme: dark; }
+@media (prefers-color-scheme: light) {
+  .app[data-theme="system"] { color-scheme: light; }
+}
+.app[data-theme="light"] { color-scheme: light; }
+.app:is([data-theme="light"], [data-theme="system"]) {
+  --light-bg: #f7f8fb;
+  --light-quiet: #eff1f7;
+  --light-border: #b7bfce;
+  --light-text: #273149;
+  --light-muted: #52617b;
+  --light-selected: #e9e2ff;
+}
+.app:where([data-theme="light"]) { color: var(--light-text); background: var(--light-bg); }
+@media (prefers-color-scheme: light) {
+  .app[data-theme="system"] { color: var(--light-text); background: var(--light-bg); }
+}
+.app[data-resolved-theme="light"] :is(.titlebar,.repo-tab,.toolbar,.question,.sidebar,.panel-heading,.activity-heading,.change-group-heading,.commit-composer,footer) {
+  color: var(--light-text); background: var(--light-quiet); border-color: var(--light-border);
+}
+.app[data-resolved-theme="light"] :is(.main-panel,.detail-panel,.activity,.operation-output,.branch-dialog,.path-control,.conflict-sides section,.merge-review-text) {
+  color: var(--light-text); background: var(--light-bg); border-color: var(--light-border);
+}
+.app[data-resolved-theme="light"] :is(.sidebar-bottom,.section-label,.eyebrow,.detail-heading small,.file-select small,.commit-meta,.sha,.cwd,.line-number,.question span,.activity-context p,.activity-empty,.operation-result,.operation-heading time,.activity-toggle>span:not(.recording-dot),.branch-dialog p,.count-pill,.panel-heading>div>span) { color: var(--light-muted); }
+.app[data-resolved-theme="light"] :is(.commit-title,.operation-output pre,.operation-heading code,.file-select,.branch-item,.branch-dialog h2,.question strong) { color: var(--light-text); }
+.app[data-resolved-theme="light"] :is(button,input,textarea,select):not(.accent-button,.danger-button) { color: var(--light-text); }
+.app[data-resolved-theme="light"] :is(.branch-dialog input:not([type=checkbox]),.branch-dialog textarea,.branch-dialog select,.commit-composer input,.commit-composer textarea) { background: #fff; border-color: var(--light-border); }
+.app[data-resolved-theme="light"] :is(.path-open,.activity-tools button,.file-action,button:not(.accent-button,.danger-button):hover:not(:disabled),.branch-dialog button:not(.accent-button,.danger-button),.prototype-badge,.repo-avatar,.ref-label,.avatar) { color: #483582; background: var(--light-selected); border-color: var(--light-border); }
+.app[data-resolved-theme="light"] :is(.commit-row.selected,.file-row.selected,.side-action.active) { background: var(--light-selected); color: #483582; }
+.app[data-resolved-theme="light"] .addition { color: #15583d; background: #dcefe4; }
+.app[data-resolved-theme="light"] .deletion { color: #8d293a; background: #f8e2e5; }
+.app[data-resolved-theme="light"] .hunk { color: #304987; background: #e2eafa; }
+.app[data-resolved-theme="light"] :is(.tool-output,.historical-files,.tool-config,.tool-review,.activity-filters,.operation,.detail-heading,.change-group,.file-row,.commit-row,.graph-selection) { border-color: var(--light-border); }
+.app[data-resolved-theme="light"] .branch-dialog::backdrop { background: #1c25476b; }
+.app[data-resolved-theme="light"] .branch-dialog .branch-dialog-error { background: #f8e2e5; color: #8d293a; }
+@media (max-width: 780px) {
+  .toolbar { height: auto; padding: 8px 12px; flex-wrap: wrap; }
+  .toolbar .path-control { min-width: 55%; }
+  .tool-fields { grid-template-columns: 1fr; }
+}

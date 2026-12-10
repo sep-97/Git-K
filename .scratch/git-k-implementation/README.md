@@ -18,7 +18,7 @@ Published: October 30, 2026, following explicit user approval of the breakdown.
 
 ## Next actionable work
 
-Current checkpoint, December 10, 2026. **Phase C, history actions prototype for item 21.** Review a branch reset, create a revert commit, or restore selected historical files and stage them. Native desktop and reference verification remain pending. [Prototype evidence](../../apps/command-prototype/README.md#reset-revert-and-restore-historical-files) · [21: Reset, revert and restore historical files](issues/021-reset-revert-and-restore-historical-files.md). The next planned prototype workflow is [22: Create, inspect, apply, pop and delete stashes](issues/022-create-inspect-apply-pop-and-delete-stashes.md).
+Current prototype checkpoint, December 10, 2026. The [repository and interface workflow inventory](../../apps/command-prototype/README.md#repository-and-interface-workflows) links 20 new prototype slices and their verification. Production execution state continues to be tracked in the individual issues.
 
 The existing [execution and repository coordination prototype](../gitkraken-parity/issues/05-execution-contract.md) is the next actionable map item. Native support decisions and matching-reference access can proceed independently where their prerequisites allow. Production slices remain blocked by the explicit contracts, including G5 and G8; publication does not resolve them.
 

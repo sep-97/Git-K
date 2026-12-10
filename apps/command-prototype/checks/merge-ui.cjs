@@ -30,7 +30,7 @@ async function run() {
       await page.addInitScript(({ kind }) => {
         const head = 'a'.repeat(40), incoming = 'b'.repeat(40);
         window.mergeFixture = {
-          state: { path: '/merge-ui-fixture', branch: kind === 'detached' ? 'Detached HEAD' : 'main', head, merge_head: '', revert_head: '', files: kind === 'dirty' ? [{ path: 'draft.txt', state: ' M', previous: null }] : [],
+          state: { path: '/merge-ui-fixture', branch: kind === 'detached' ? 'Detached HEAD' : 'main', head, merge_head: '', revert_head: '', files: (kind === 'dirty' || kind === 'tools') ? [{ path: 'draft.txt', state: ' M', previous: null }] : [],
             commits: [{ sha: incoming, parents: [head], subject: 'Incoming topic', author: 'Fixture', age: 'now', refs: 'topic&literal' }, { sha: head, parents: [], subject: 'Current history', author: 'Fixture', age: 'now', refs: 'main' }],
             branches: [{ name: 'main', oid: head, kind: 'commit' }, { name: 'topic&literal', oid: incoming, kind: 'commit' }], tags: [] },
           requests: [], rebases: [], steps: [], history: [], behavior: kind, panel: [],
@@ -53,7 +53,31 @@ async function run() {
         window.__TAURI_INTERNALS__ = { invoke: async (command, args) => {
           const fixture = window.mergeFixture;
           if (command === 'initial_path') return fixture.state.path;
-          if (command === 'journal') return [];
+          if (command === 'journal') {
+            if (kind !== 'tools' || args.after) return [];
+            return [
+              { seq: 1, operation: 1, timestamp: 100, kind: 'command', text: 'git fetch origin' },
+              { seq: 2, operation: 1, timestamp: 100, kind: 'context', text: fixture.state.path },
+              { seq: 3, operation: 1, timestamp: 100, kind: 'failed', text: 'exit 1' },
+              { seq: 4, operation: 2, timestamp: 100, kind: 'command', text: 'git status' },
+              { seq: 5, operation: 2, timestamp: 100, kind: 'context', text: '/other-repository' },
+              { seq: 6, operation: 2, timestamp: 100, kind: 'completed', text: 'exit 0' },
+            ];
+          }
+          if (command === 'repository_tool_query') {
+            switch (args.query.action) {
+              case 'remotes': return [{ name: 'origin', detail: '/fixture/remote.git', oid: '/fixture/remote.git' }];
+              case 'divergence': return 'Ahead 1 · Behind 2 relative to origin/main';
+              case 'branch-history': return [{ name: head, detail: '' }];
+              case 'search': return [{ name: 'Current history', detail: head, oid: head }];
+              case 'stash-files': return [{ name: 'draft.txt', detail: '' }];
+              default: throw Error(`Unexpected repository query: ${args.query.action}`);
+            }
+          }
+          if (command === 'repository_tool_run') {
+            (fixture.tools ??= []).push(args);
+            return { output: 'Fixture repository tool completed', snapshot: structuredClone(fixture.state), refresh_error: null };
+          }
           if (command === 'record_interface') { fixture.panel.push(args.action); return; }
           if (command === 'inspect_commit') return 'Explicit UI fixture commit details';
           if (command === 'open_repository') return structuredClone(fixture.state);
@@ -485,8 +509,78 @@ async function run() {
     });
     await page.close();
 
+    page = await pageFor('tools');
+    const tools = page.getByRole('dialog', { name: 'Repository tools' });
+    await page.getByRole('button', { name: 'Repository tools…' }).click();
+    await tools.getByRole('button', { name: 'Check ahead and behind' }).click();
+    await tools.getByRole('status').filter({ hasText: 'Ahead 1 · Behind 2' }).waitFor();
+    await tools.getByRole('button', { name: 'Pull', exact: true }).click();
+    await tools.getByRole('button', { name: 'Cancel', exact: true }).click();
+    assert.deepEqual(await page.evaluate(() => window.mergeFixture.tools ?? []), []);
+    await tools.getByLabel('Pull strategy').selectOption('merge');
+    const confirmTool = async name => {
+      await tools.getByRole('button', { name, exact: true }).click();
+      await tools.getByRole('button', { name: 'Confirm', exact: true }).click();
+      await tools.getByRole('status').filter({ hasText: 'Fixture repository tool completed' }).waitFor();
+      await tools.getByRole('button', { name: 'Close', exact: true }).click();
+    };
+    await confirmTool('Pull');
+    await page.getByRole('button', { name: 'Stash selected files…' }).click();
+    await tools.getByLabel('Stash name').fill('My selected work');
+    await tools.getByRole('checkbox', { name: 'draft.txt' }).check();
+    await confirmTool('Stash selected');
+    await page.getByRole('button', { name: 'Stashes…', exact: true }).click();
+    const selectedStash = page.getByRole('dialog', { name: 'Stashes' });
+    await selectedStash.getByLabel('Saved stash').selectOption('stash@{0}');
+    await selectedStash.getByRole('button', { name: 'Restore selected files…' }).click();
+    await selectedStash.getByRole('checkbox', { name: 'draft.txt' }).check();
+    await selectedStash.getByRole('button', { name: 'Restore and stage selected' }).click();
+    await selectedStash.getByRole('status').filter({ hasText: 'Fixture repository tool completed' }).waitFor();
+    await selectedStash.getByRole('button', { name: 'Close', exact: true }).click();
+    const toolTarget = { path: target.path, head: target.head, branch: target.branch };
+    assert.deepEqual(await page.evaluate(() => window.mergeFixture.tools), [
+      { target: toolTarget, action: { action: 'pull', remote: 'origin', branch: 'main', strategy: 'merge' } },
+      { target: toolTarget, action: { action: 'stash-files', name: 'My selected work', files: ['draft.txt'] } },
+      { target: toolTarget, action: { action: 'restore-stash-files', oid: 'b'.repeat(40), files: ['draft.txt'] } },
+    ]);
+    await page.getByRole('button', { name: /^Commit history/ }).click();
+    await page.getByRole('button', { name: 'Search commits…' }).click();
+    const search = page.getByRole('dialog', { name: 'Search commits' });
+    await search.getByLabel('Commit message or ID').fill('Current');
+    await search.getByRole('button', { name: 'Search', exact: true }).click();
+    await search.getByRole('button', { name: 'Inspect match 1' }).click();
+    await page.getByRole('button', { name: 'Pin commit', exact: true }).click();
+    await page.getByRole('button', { name: 'Pinned · aaaaaaa' }).waitFor();
+    await page.getByText('Branch visibility', { exact: true }).click();
+    await page.getByLabel('Solo branch').selectOption('main');
+    await page.getByRole('button', { name: /^Incoming topic/ }).waitFor({ state: 'hidden' });
+    await page.getByRole('button', { name: 'Clear filters' }).click();
+    await page.getByRole('button', { name: /^Incoming topic/ }).waitFor();
+    const activity = page.locator('.activity');
+    await activity.getByLabel('Repository', { exact: true }).selectOption('current');
+    await activity.getByLabel('Result', { exact: true }).selectOption('failed');
+    await activity.getByLabel('Filter commands and output').fill('fetch');
+    assert.equal(await activity.getByRole('button', { name: /git fetch origin/ }).count(), 1);
+    assert.equal(await activity.getByRole('button', { name: /git status/ }).count(), 0);
+    await page.getByRole('button', { name: 'Preferences…' }).click();
+    const preferences = page.getByRole('dialog', { name: 'Preferences' });
+    await preferences.getByLabel('Theme', { exact: true }).selectOption('light');
+    await preferences.getByLabel('Wrap long lines').check();
+    await preferences.getByLabel('Font size').selectOption('large');
+    await preferences.getByLabel('Action history height').selectOption('compact');
+    await preferences.getByLabel('Show status bar').uncheck();
+    await preferences.getByRole('button', { name: 'Close', exact: true }).click();
+    await page.reload();
+    assert.equal(await page.locator('.app').getAttribute('data-resolved-theme'), 'light');
+    assert.equal(await page.locator('.app').getAttribute('data-wrap'), 'true');
+    assert.equal(await page.locator('.app').getAttribute('data-output-size'), 'large');
+    assert.equal(await page.locator('.app').getAttribute('data-activity-size'), 'compact');
+    assert.equal(await page.locator('footer').count(), 0);
+    await page.getByRole('button', { name: 'Pinned · aaaaaaa' }).waitFor();
+    await page.close();
+
     assert.deepEqual(errors, []);
-    console.log('Chromium IPC fixture checks passed for merge, rebase, cherry-pick, squash, reset, revert, historical restore and stash management.');
+    console.log('Chromium IPC fixture checks passed for merge, rebase, cherry-pick, squash, reset, revert, historical restore, stashes, repository tools, graph controls and preferences.');
   } finally {
     if (browser) await browser.close();
     server.kill();
