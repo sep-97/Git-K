@@ -113,3 +113,15 @@ Select at least two consecutive commits in the graph and choose **Squash selecte
 Use an attached branch and a clean index and worktree, including untracked and ignored files. The oldest selected commit needs a parent, and history from that parent to HEAD must be linear and contain at most 100 commits. The prototype refuses a range if a squash step would produce an empty commit. It rechecks the branch tip and range before running Git. If Git pauses, use the existing rebase controls to continue or abort in the same session.
 
 The real-Git regressions cover an interior squash, message editing, preservation of the final tree and other refs, and rejection of root, gapped, nonlinear, stale and net-zero selections. The Chromium IPC fixture covers cancellation, message editing, rejected previews and submission with Action history collapsed. Native desktop and matching reference validation remain pending.
+
+### Reset, revert and restore historical files
+
+Select a commit in the history graph and use the inspector to review the action.
+
+- **Reset here…** moves the current branch to the selected commit. Soft keeps the index and working files. Mixed updates the index and keeps working files. Hard updates both and requires clean tracked files. Git records the previous branch tip in `ORIG_HEAD`.
+- **Revert this commit…** creates a commit that reverses the selected commit. Start with a clean index and working tree, including untracked and ignored files. Reverting a merge commit requires a mainline parent in Git. If a revert stops with conflicts, the app shows the pending commit and Git's continuation and abort commands.
+- **Restore files from this commit…** lists UTF-8 filenames whose historical versions differ from HEAD. Select one or more files to update the working tree and stage the result. Unrelated staged and unstaged changes stay in place.
+
+The app checks the reviewed HEAD, branch, and pending operations before running Git. Hard reset and restore refuse collisions with untracked or ignored paths. Hard reset, revert, and restore refuse changes that touch submodule paths. Restore also refuses tracked file/directory layout collisions and local edits to selected files. Git subprocesses and their exit results appear in Action history. An external process can still change the repository between a check and a write.
+
+The frontend build, 54 headless Rust tests on real Git repositories, and Chromium IPC fixture checks passed on Linux. Tests cover each reset's ref, index and working-file effects, `ORIG_HEAD`, real revert conflicts, literal multi-file restore, a locked index, stale requests, and preservation of ignored and submodule files. The Chromium fixture covers Escape cancellation, mode selection, multi-file restore with Action history collapsed, and the pending revert display. Native Linux build verification stopped at the missing `glib-2.0` development dependency. Native Windows and matching reference verification remain pending.

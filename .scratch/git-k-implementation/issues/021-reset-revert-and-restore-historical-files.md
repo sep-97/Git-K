@@ -49,3 +49,7 @@ A source checkpoint can contain multiple subcases. The primary owner keeps compl
 ## Publication
 
 Published from the user-approved breakdown on October 30, 2026. The reviewed planning snapshot is commit 54a029b8beaad7203adcca2c44631c96b1c6b798. This file now owns the work state and acceptance criteria.
+
+## Prototype evidence — December 10, 2026
+
+[History actions](../../../apps/command-prototype/README.md#reset-revert-and-restore-historical-files) cover the three reset modes, reversing a single commit, and staging one or more files from a historical commit. The real-Git and Chromium checks passed. Native and matching-reference verification remain pending.
