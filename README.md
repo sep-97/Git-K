@@ -4,7 +4,7 @@ A planned Tauri + Rust + React/TypeScript desktop Git manager targeting GitKrake
 
 ## Current state
 
-The December 4, 2026 checkpoint is **Phase C, item 019**. The [cherry-pick prototype](apps/command-prototype/README.md#cherry-pick) applies a graph commit, a local branch tip, or a reviewed multi-commit plan. It supports reordering, rewording, squashing, dropping, and conflict recovery in the active app session. The frontend build, real-Git regression suite and Chromium IPC checks passed. Native desktop validation and production decision gates remain open.
+The December 10, 2026 checkpoint is **Phase C, item 020**. The [history squash prototype](apps/command-prototype/README.md#squash-a-history-selection) combines consecutive commits on the current branch into one commit with a reviewed message and replays later linear commits. Native desktop validation and production decision gates remain open.
 
 The user requested reviewed integration of all local branches into `main`. The [integration review](docs/reviews/main-integration.md) accounts for every branch, the separate Standards/Spec reviews, the corrected command-display issue and validation. Source placement in `main` does not change the prototype status or close production decision gates.
 
