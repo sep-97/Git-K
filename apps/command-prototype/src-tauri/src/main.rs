@@ -10,6 +10,8 @@ mod history;
 #[cfg(any(feature = "desktop", test))]
 mod stash;
 #[cfg(any(feature = "desktop", test))]
+mod repository_tools;
+#[cfg(any(feature = "desktop", test))]
 use conflicts::*;
 use std::{
     fs,
@@ -744,7 +746,7 @@ async fn create_demo(runtime: tauri::State<'_, Runtime>) -> Result<String, Strin
 #[cfg(feature = "desktop")]
 fn main() {
     tauri::Builder::default().plugin(tauri_plugin_dialog::init()).manage(Runtime::default())
-        .invoke_handler(tauri::generate_handler![initial_path, record_interface, journal, open_repository, inspect_file, change_index, latest_message, create_commit, change_branch, merge_branch, rebase::rebase_branch, rebase::preview_rebase_plan, rebase::preview_cherry_pick, rebase::preview_squash, history::historical_files, history::change_history, stash::list_stashes, stash::inspect_stash, stash::change_stash, inspect_conflict, apply_conflict, review_pending_merge, complete_pending_merge, edit_reference, inspect_tag, inspect_commit, watch_repository, stop_watch, demonstrate_failure, create_demo])
+        .invoke_handler(tauri::generate_handler![initial_path, record_interface, journal, open_repository, repository_tools::repository_tool_query, repository_tools::repository_tool_run, inspect_file, change_index, latest_message, create_commit, change_branch, merge_branch, rebase::rebase_branch, rebase::preview_rebase_plan, rebase::preview_cherry_pick, rebase::preview_squash, history::historical_files, history::change_history, stash::list_stashes, stash::inspect_stash, stash::change_stash, inspect_conflict, apply_conflict, review_pending_merge, complete_pending_merge, edit_reference, inspect_tag, inspect_commit, watch_repository, stop_watch, demonstrate_failure, create_demo])
         .run(tauri::generate_context!()).expect("Could not launch Git-K prototype");
 }
 

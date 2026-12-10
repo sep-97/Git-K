@@ -64,7 +64,7 @@ The executable needs Git and the WebView2 Runtime. Rust and Node are build prere
 - History is in memory for the current process. Restart recovery, durable storage, retention, output bounds, comprehensive credential redaction and export policy are not settled here.
 - The activity panel displays the latest 150 command entries; the process retains the session event stream. The inspector displays at most 600 lines of a selected output.
 - The command display is formatted for PowerShell on Windows and POSIX shells elsewhere; Rust executes the original argument vector directly. Windows displays use `Start-Process` with one CRT-escaped argument string and preserve `LASTEXITCODE`, avoiding Windows PowerShell 5.1 native-argument loss for quotes, empty values and trailing backslashes. Expand an entry to inspect the full recorded command.
-- The application command record covers Git commands started by the interface. PTY sessions, remotes and provider APIs remain outside this prototype.
+- The application command record covers Git commands started by the interface. PTY sessions and provider APIs remain outside this prototype.
 - Staging uses system Git, so configured attributes and clean filters apply. App index mutations are serialized, but coordination with external Git processes, sparse checkout and submodule staging remain outside validation. Git's index-lock errors are shown without removing its lock files.
 - Stopping the walkthrough stops future scheduled reads; it is not a claim of full child-process-tree cancellation.
 - Native filename handling in this prototype uses UTF-8 text conversion; complete non-Unicode round-tripping, repository concurrency, hook/editor/auth interactions and cross-platform behavior remain unvalidated.
@@ -138,5 +138,35 @@ reports conflicts, the app refreshes Working changes and the stash remains avail
 Resolve the files in Git and refresh the view. **Delete…** opens a confirmation before
 removing the selected entry. Stash actions use the existing Git command history.
 
-Editing a saved stash name and selecting individual files to stash or restore remain
-future work. The native desktop and matching-reference workflows still need verification.
+Editing a saved stash name remains future work. For selected-file actions, see [repository and interface workflows](#repository-and-interface-workflows). The native desktop and matching-reference workflows still need verification.
+
+## Repository and interface workflows
+
+Open **Repository tools…** to initialize or clone a repository, manage a remote, work with tags, worktrees and submodules, inspect history, exchange patches, or edit Git configuration. **Commit history**, **Working changes**, **Stashes…**, **Action history** and **Preferences…** expose the other controls.
+
+| Item | Prototype support |
+| --- | --- |
+| [23](../../.scratch/git-k-implementation/issues/023-stash-or-restore-selected-changes.md) | Stash selected tracked files and restore selected saved versions into the working tree and index. Other staged and unstaged files stay in place. |
+| [24](../../.scratch/git-k-implementation/issues/024-pin-hide-solo-and-search-visible-history.md) | Pin commit shortcuts, hide commits exclusive to selected local branches, or solo one branch. The choices apply to the currently loaded graph. |
+| [25](../../.scratch/git-k-implementation/issues/025-configure-remotes-and-inspect-their-identity.md) | List remotes and destinations, add and remove remote configurations, and edit a single fetch URL. |
+| [26](../../.scratch/git-k-implementation/issues/026-fetch-remotes-and-show-ahead-behind-state.md) | Fetch branch references and compare HEAD against the selected local tracking reference. |
+| [28](../../.scratch/git-k-implementation/issues/028-push-commits-and-handle-divergence.md) | Review a non-force push of the current commit to a selected branch on a named remote. Git rejects non-fast-forward pushes. |
+| [29](../../.scratch/git-k-implementation/issues/029-pull-with-the-selected-integration-strategy.md) | Fetch and integrate a selected branch using fast-forward only, merge, or the repository's `pull.ff` preference. Conflicts use the existing merge continuation controls. |
+| [30](../../.scratch/git-k-implementation/issues/030-clone-and-open-repositories.md) | Clone an HTTPS, SSH or local source and open the destination. |
+| [32](../../.scratch/git-k-implementation/issues/032-initialize-a-repository-with-templates.md) | Initialize a repository with an initial branch and optional Rust or Node.js ignore template. |
+| [34](../../.scratch/git-k-implementation/issues/034-create-and-manage-local-and-remote-tags.md) | List, push and delete remote tags. Remote deletion checks the reviewed tag object with a Git lease. |
+| [35](../../.scratch/git-k-implementation/issues/035-create-and-manage-linked-worktrees.md) | List, open, create and remove clean linked worktrees using existing or new branches. |
+| [37](../../.scratch/git-k-implementation/issues/037-add-update-and-navigate-submodules.md) | List, add, open and initialize or update a submodule at its recorded commit. |
+| [48](../../.scratch/git-k-implementation/issues/048-search-commits-and-navigate-matches.md) | Find commit messages and object IDs, move between matches, and open the inspector. |
+| [49](../../.scratch/git-k-implementation/issues/049-compare-selections-and-inspect-file-history-or-blame.md) | Compare two commits and inspect file history or blame at a selected revision. |
+| [50](../../.scratch/git-k-implementation/issues/050-create-and-apply-local-patches.md) | Export binary-capable patches, check applicability, and apply and stage patch contents. Export requires a new file. |
+| [54](../../.scratch/git-k-implementation/issues/054-select-themes-and-follow-system-appearance.md) | Select light, dark or system appearance. |
+| [55](../../.scratch/git-k-implementation/issues/055-inspect-scoped-activity-and-diagnostic-output.md) | Filter recorded commands by repository, result and command or output text. |
+| [119](../../.scratch/git-k-implementation/issues/119-display-configured-identities-and-avatars.md) | Inspect configured commit identity and update repository-level author name and email. |
+| [120](../../.scratch/git-k-implementation/issues/120-apply-editor-and-wrapping-preferences-across-views.md) | Adjust output font size and line wrapping. |
+| [122](../../.scratch/git-k-implementation/issues/122-apply-panel-identity-and-status-bar-presentation-settings.md) | Choose Action history height and startup visibility, and show or hide the status bar. |
+| [124](../../.scratch/git-k-implementation/issues/124-apply-repository-specific-git-and-editor-configuration.md) | Inspect and edit repository-local fetch pruning and pull fast-forward settings. |
+
+Remote operations use the existing Git installation and its noninteractive credentials. Pull starts from a clean working tree. Selected stash restoration stages saved tracked working-tree versions. Graph filters are limited to local branches, the graph shows at most 60 loaded commits, and commit message search returns up to 100 matches. The UI stores appearance and graph preferences locally. Git config writes use the open repository's local scope.
+
+The Rust suite exercises the new Git commands with disposable repositories and a bare remote. The Chromium fixture exercises confirmation and cancellation, selected stash and restore, history search and visibility, scoped Action history and persisted preferences. The Windows-target desktop `cargo check` passed. Native execution and reference parity require separate verification.
