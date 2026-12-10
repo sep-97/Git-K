@@ -105,3 +105,11 @@ Use Git 2.45+ with an attached branch and a clean index and worktree, including 
 If Git stops on a conflict, resolve and stage the file, then choose **Continue cherry-pick…** or **Abort cherry-pick…**. If an empty resolution would leave a following squash without its reviewed parent, stage a resolution with a change or abort and revise the plan. Reword messages are held in the app session. After relaunch, use `git rebase --abort` to restore the tracked state before reopening a plan.
 
 The headless Rust suite covers commit contents, plan ordering, stale sources, file preservation, continuation, abort, and protection of the destination history. The Chromium IPC fixture covers entry points, reset, drag and keyboard actions, submission, and conflict controls. Native desktop and matching reference validation remain pending.
+
+### Squash a history selection
+
+Select at least two consecutive commits in the graph and choose **Squash selected…**. The review shows the selected commits in parent order, the current branch tip, and how many later commits Git will replay. Edit the combined commit message and choose **Squash commits**. Cancel or press Escape to close the review before applying it.
+
+Use an attached branch and a clean index and worktree, including untracked and ignored files. The oldest selected commit needs a parent, and history from that parent to HEAD must be linear and contain at most 100 commits. The prototype refuses a range if a squash step would produce an empty commit. It rechecks the branch tip and range before running Git. If Git pauses, use the existing rebase controls to continue or abort in the same session.
+
+The real-Git regressions cover an interior squash, message editing, preservation of the final tree and other refs, and rejection of root, gapped, nonlinear, stale and net-zero selections. The Chromium IPC fixture covers cancellation, message editing, rejected previews and submission with Action history collapsed. Native desktop and matching reference validation remain pending.

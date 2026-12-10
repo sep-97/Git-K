@@ -21,6 +21,7 @@ struct Session {
     original: String,
     onto: String,
     messages: Option<Vec<(String, String)>>,
+    squash_selection: bool,
     cherry_pick: bool,
 }
 
@@ -81,6 +82,10 @@ pub(super) enum RebaseAction {
         commits: Vec<String>,
         source: Option<String>,
         plan: Vec<PlanEdit>,
+    },
+    Squash {
+        commits: Vec<String>,
+        message: String,
     },
     Continue {
         rebase: RebaseState,
@@ -306,7 +311,7 @@ fn read_plan_commits(
         .collect())
 }
 
-fn cherry_pick_commits(
+fn selected_commits(
     runtime: &Runtime,
     root: &Path,
     commits: &[String],
@@ -335,6 +340,108 @@ fn cherry_pick_commits(
         return Err("Git could not load the reviewed commit selection.".into());
     }
     Ok(selection)
+}
+
+struct SquashRange {
+    upstream: String,
+    commits: Vec<PlanCommit>,
+    selected: usize,
+}
+
+fn squash_range(
+    runtime: &Runtime,
+    root: &Path,
+    head: &str,
+    selection: &[String],
+) -> Result<SquashRange, String> {
+    if selection.len() < 2 {
+        return Err("Select at least two consecutive commits.".into());
+    }
+    let selected = selected_commits(runtime, root, selection, None)?;
+    let ids: HashSet<_> = selection.iter().map(String::as_str).collect();
+    let oldest = selected
+        .iter()
+        .find(|commit| {
+            !commit
+                .parent
+                .as_deref()
+                .is_some_and(|parent| ids.contains(parent))
+        })
+        .ok_or("Select a consecutive range of commits on the current branch.")?;
+    let upstream = oldest
+        .parent
+        .clone()
+        .ok_or("The oldest selected commit must have a parent.")?;
+    let commits = plan_commits(runtime, root, &upstream, head, &upstream)?;
+    if commits.len() < selection.len()
+        || commits[0].parent.as_deref() != Some(upstream.as_str())
+        || commits.last().map(|commit| commit.oid.as_str()) != Some(head)
+        || commits
+            .windows(2)
+            .any(|pair| pair[1].parent.as_deref() != Some(pair[0].oid.as_str()))
+        || commits
+            .iter()
+            .take(selection.len())
+            .any(|commit| !ids.contains(commit.oid.as_str()))
+    {
+        return Err(
+            "Select consecutive commits on a linear part of the current branch through HEAD."
+                .into(),
+        );
+    }
+    // Git's fixup amend stops if a combined commit becomes empty, even with --empty=keep.
+    let mut args = vec![
+        "log",
+        "--no-walk=unsorted",
+        "--no-show-signature",
+        "--no-notes",
+        "--format=%T",
+        upstream.as_str(),
+    ];
+    args.extend(
+        commits[1..selection.len()]
+            .iter()
+            .map(|commit| commit.oid.as_str()),
+    );
+    args.push("--");
+    let trees = runtime.git(root, &args)?;
+    let mut trees = trees.lines();
+    let base_tree = trees
+        .next()
+        .ok_or("Git did not return the squash boundary tree.")?;
+    if trees.any(|tree| tree == base_tree) {
+        return Err("The selected changes combine to an empty commit at a squash step. Choose a different range.".into());
+    }
+    Ok(SquashRange {
+        upstream,
+        commits,
+        selected: selection.len(),
+    })
+}
+
+fn squash_plan(range: &SquashRange, message: &str) -> Result<InteractivePlan, String> {
+    let message = message.trim();
+    if message.is_empty() || message.contains('\0') || message.len() > 8192 {
+        return Err(
+            "Enter a nonempty squash message of up to 8 KiB without NUL characters.".into(),
+        );
+    }
+    let first = &range.commits[0].oid;
+    let mut todo = format!("reword {first}\n");
+    for (index, commit) in range.commits.iter().enumerate().skip(1) {
+        let action = if index < range.selected {
+            "fixup"
+        } else {
+            "pick"
+        };
+        todo.push_str(&format!("{action} {}\n", commit.oid));
+    }
+    Ok(InteractivePlan {
+        todo,
+        messages: vec![(format!("GIT_K_REWORD_{first}"), message.to_owned())],
+        cherry_pick: false,
+        squash_selection: true,
+    })
 }
 
 fn build_plan(
@@ -401,6 +508,7 @@ fn build_plan(
         todo,
         messages,
         cherry_pick,
+        squash_selection: false,
     })
 }
 
@@ -408,6 +516,7 @@ struct InteractivePlan {
     todo: String,
     messages: Vec<(String, String)>,
     cherry_pick: bool,
+    squash_selection: bool,
 }
 
 // Git records the current step in done before opening the commit message,
@@ -528,7 +637,46 @@ pub(super) async fn preview_cherry_pick(
             .try_lock()
             .map_err(|_| "Another repository change is still running.")?;
         let root = clean_branch(&runtime, &request.path, &request.head, &request.branch)?;
-        cherry_pick_commits(&runtime, &root, &request.commits, request.source.as_deref())
+        selected_commits(&runtime, &root, &request.commits, request.source.as_deref())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[cfg(feature = "desktop")]
+#[derive(serde::Deserialize)]
+pub(super) struct SquashPreviewRequest {
+    path: String,
+    head: String,
+    branch: String,
+    commits: Vec<String>,
+}
+
+#[cfg(feature = "desktop")]
+#[derive(Serialize)]
+pub(super) struct SquashPreview {
+    commits: Vec<PlanCommit>,
+    later_commits: usize,
+}
+
+#[cfg(feature = "desktop")]
+#[tauri::command]
+pub(super) async fn preview_squash(
+    runtime: tauri::State<'_, Runtime>,
+    request: SquashPreviewRequest,
+) -> Result<SquashPreview, String> {
+    let runtime = runtime.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let _guard = runtime
+            .mutation
+            .try_lock()
+            .map_err(|_| "Another repository change is still running.")?;
+        let root = clean_branch(&runtime, &request.path, &request.head, &request.branch)?;
+        let range = squash_range(&runtime, &root, &request.head, &request.commits)?;
+        Ok(SquashPreview {
+            later_commits: range.commits.len() - range.selected,
+            commits: range.commits.into_iter().take(range.selected).collect(),
+        })
     })
     .await
     .map_err(|e| e.to_string())?
@@ -555,6 +703,10 @@ fn start_replay(runtime: &Runtime, root: &Path, replay: Replay<'_>) -> Result<St
         return Err("The branch is also checked out in another worktree.".into());
     }
     let cherry_pick = replay.plan.as_ref().is_some_and(|plan| plan.cherry_pick);
+    let squash_selection = replay
+        .plan
+        .as_ref()
+        .is_some_and(|plan| plan.squash_selection);
     runtime.rebases.0.lock().unwrap().insert(
         root.to_path_buf(),
         Session {
@@ -563,11 +715,14 @@ fn start_replay(runtime: &Runtime, root: &Path, replay: Replay<'_>) -> Result<St
             onto: replay.onto.to_owned(),
             messages: replay.plan.as_ref().map(|plan| plan.messages.clone()),
             cherry_pick,
+            squash_selection,
         },
     );
-    let mut args = vec![
-        "-c",
-        "submodule.recurse=false",
+    let mut args = vec!["-c", "submodule.recurse=false"];
+    if squash_selection {
+        args.extend(["-c", "commit.cleanup=whitespace"]);
+    }
+    args.extend([
         "rebase",
         "--merge",
         "--no-autostash",
@@ -585,7 +740,7 @@ fn start_replay(runtime: &Runtime, root: &Path, replay: Replay<'_>) -> Result<St
         "--onto",
         replay.onto,
         replay.upstream,
-    ];
+    ]);
     if let Some(plan) = replay.plan {
         args.push("--interactive");
         if cherry_pick {
@@ -652,7 +807,7 @@ pub(super) fn execute(runtime: Runtime, request: RebaseRequest) -> Result<Commit
             plan,
         } => {
             let root = clean_branch(&runtime, &request.path, &request.head, &request.branch)?;
-            let selection = cherry_pick_commits(&runtime, &root, &commits, source.as_deref())?;
+            let selection = selected_commits(&runtime, &root, &commits, source.as_deref())?;
             let plan = build_plan(&selection, plan, true)?;
             runtime.event(
                 0,
@@ -671,6 +826,34 @@ pub(super) fn execute(runtime: Runtime, request: RebaseRequest) -> Result<Commit
                     branch: &request.branch,
                     onto: &request.head,
                     upstream: &request.head,
+                    plan: Some(plan),
+                },
+            );
+            (root, output)
+        }
+        RebaseAction::Squash { commits, message } => {
+            let root = clean_branch(&runtime, &request.path, &request.head, &request.branch)?;
+            let range = squash_range(&runtime, &root, &request.head, &commits)?;
+            let plan = squash_plan(&range, &message)?;
+            runtime.event(
+                0,
+                "local",
+                format!(
+                    "Reviewed squash of {} commits on {} at {} in {}.",
+                    range.selected,
+                    request.branch,
+                    request.head,
+                    display_path(&root)
+                ),
+            );
+            let output = start_replay(
+                &runtime,
+                &root,
+                Replay {
+                    head: &request.head,
+                    branch: &request.branch,
+                    onto: &range.upstream,
+                    upstream: &range.upstream,
                     plan: Some(plan),
                 },
             );
@@ -720,24 +903,22 @@ pub(super) fn execute(runtime: Runtime, request: RebaseRequest) -> Result<Commit
                 if rebase.cherry_pick && files.is_empty() {
                     protect_squash_anchor(&runtime, &root)?;
                 }
-                let messages = runtime
+                let (messages, squash_selection) = runtime
                     .rebases
                     .0
                     .lock()
                     .unwrap()
                     .get(&root)
-                    .and_then(|session| session.messages.clone());
+                    .map(|session| (session.messages.clone(), session.squash_selection))
+                    .unwrap_or_default();
                 if messages.is_none() && std::env::var_os("GIT_EDITOR").is_some() {
                     return Err("An inherited GIT_EDITOR can prompt for input. Continue in Git or relaunch without it.".into());
                 }
-                let args = [
-                    "-c",
-                    "submodule.recurse=false",
-                    "-c",
-                    "core.editor=true",
-                    "rebase",
-                    "--continue",
-                ];
+                let mut args = vec!["-c", "submodule.recurse=false", "-c", "core.editor=true"];
+                if squash_selection {
+                    args.extend(["-c", "commit.cleanup=whitespace"]);
+                }
+                args.extend(["rebase", "--continue"]);
                 if let Some(messages) = messages {
                     run_git(&runtime, &root, &args, &message_environment(&messages))
                 } else {

@@ -35,10 +35,19 @@ async function run() {
             branches: [{ name: 'main', oid: head, kind: 'commit' }, { name: 'topic&literal', oid: incoming, kind: 'commit' }], tags: [] },
           requests: [], rebases: [], steps: [], behavior: kind, panel: [],
         };
-        if (kind.startsWith('cherry-pick')) {
+        if (kind.startsWith('cherry-pick') || kind.startsWith('squash-selection')) {
           window.mergeFixture.state.commits.unshift({
             sha: 'e'.repeat(40), parents: [incoming], subject: 'Follow-up topic',
             author: 'Fixture', age: 'now', refs: '',
+          });
+        }
+        if (kind.startsWith('squash-selection')) {
+          const tip = 'f'.repeat(40);
+          window.mergeFixture.state.head = tip;
+          window.mergeFixture.state.branches[0].oid = tip;
+          window.mergeFixture.state.commits.unshift({
+            sha: tip, parents: ['e'.repeat(40)], subject: 'Keep later commit',
+            author: 'Fixture', age: 'now', refs: 'main',
           });
         }
         window.__TAURI_INTERNALS__ = { invoke: async (command, args) => {
@@ -71,11 +80,13 @@ async function run() {
               { oid: 'd'.repeat(40), subject: 'Second change', message: 'Second change' },
             ];
           }
-          if (command === 'preview_cherry_pick') {
-            return args.request.commits.map(oid => {
+          if (command === 'preview_cherry_pick' || command === 'preview_squash') {
+            if (fixture.behavior === 'squash-selection-invalid') throw 'The oldest selected commit must have a parent.';
+            const commits = args.request.commits.map(oid => {
               const commit = fixture.state.commits.find(item => item.sha === oid);
               return { oid, parent: commit.parents[0] ?? null, subject: commit.subject, message: commit.subject };
             });
+            return command === 'preview_squash' ? { commits, later_commits: 1 } : commits;
           }
           if (command === 'rebase_branch') {
             const request = structuredClone(args.request);
@@ -355,8 +366,44 @@ async function run() {
     assert.deepEqual(await page.evaluate(() => window.mergeFixture.panel), ['Activity panel collapsed']);
     await page.close();
 
+    page = await pageFor('squash-selection');
+    await page.getByRole('checkbox', { name: /Select Incoming topic/ }).check();
+    assert.equal(await page.getByRole('button', { name: 'Squash selected (1)…' }).isDisabled(), true);
+    await page.getByRole('checkbox', { name: /Select Follow-up topic/ }).check();
+    const openSquash = () => page.getByRole('button', { name: 'Squash selected (2)…' }).click();
+    const squash = () => page.getByRole('dialog', { name: 'Squash selected commits' });
+    await openSquash();
+    await squash().getByRole('textbox', { name: 'Squashed commit message' }).waitFor();
+    await page.keyboard.press('Escape');
+    assert.equal(await page.evaluate(() => window.mergeFixture.rebases.length), 0);
+    await page.getByRole('button', { name: /Action history/ }).click();
+    await openSquash();
+    const message = squash().getByRole('textbox', { name: 'Squashed commit message' });
+    assert.equal(await message.inputValue(), 'Incoming topic\n\nFollow-up topic');
+    await squash().getByText(/replay 1 later commit/).waitFor();
+    await message.fill(' ');
+    assert.equal(await squash().getByRole('button', { name: 'Squash commits', exact: true }).isDisabled(), true);
+    await message.fill('Combine topic work\n\n# Keep this line');
+    await squash().getByRole('button', { name: 'Squash commits', exact: true }).click();
+    await page.getByRole('status').filter({ hasText: 'Git squashed the selected commits.' }).waitFor();
+    assert.deepEqual(await page.evaluate(() => window.mergeFixture.rebases), [{
+      action: 'squash', path: '/merge-ui-fixture', branch: 'main', head: 'f'.repeat(40),
+      commits: ['b'.repeat(40), 'e'.repeat(40)], message: 'Combine topic work\n\n# Keep this line',
+    }]);
+    assert.deepEqual(await page.evaluate(() => window.mergeFixture.panel), ['Activity panel collapsed']);
+    await page.close();
+
+    page = await pageFor('squash-selection-invalid');
+    await page.getByRole('checkbox', { name: /Select Incoming topic/ }).check();
+    await page.getByRole('checkbox', { name: /Select Current history/ }).check();
+    await openSquash();
+    await squash().getByRole('alert').filter({ hasText: 'The oldest selected commit must have a parent.' }).waitFor();
+    assert.equal(await squash().getByRole('button', { name: 'Squash commits', exact: true }).isDisabled(), true);
+    assert.equal(await page.evaluate(() => window.mergeFixture.rebases.length), 0);
+    await page.close();
+
     assert.deepEqual(errors, []);
-    console.log('Chromium IPC fixture checks passed for merge, rebase and cherry-pick, including reviewed payloads, drag and keyboard controls, reset, conflict recovery and collapsed activity.');
+    console.log('Chromium IPC fixture checks passed for merge, rebase, cherry-pick and squash, including reviewed payloads, drag and keyboard controls, reset, conflict recovery and collapsed activity.');
   } finally {
     if (browser) await browser.close();
     server.kill();

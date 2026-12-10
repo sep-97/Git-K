@@ -575,3 +575,119 @@ fn empty_conflict_resolution_cannot_squash_into_existing_history() {
     assert_eq!(f.git(&["rev-parse", "HEAD^"]).trim(), destination);
     assert_eq!(f.git(&["show", "HEAD:last.txt"]), "last\n");
 }
+
+#[test]
+fn squashes_an_interior_selection_and_preserves_the_tip_tree_and_other_refs() {
+    let (f, _, first, second) = fixture(false);
+    let last = commit(&f, "after.txt", "after\n", "Keep this change");
+    let base = f.git(&["rev-parse", &format!("{first}^")]);
+    let tree = f.git(&["rev-parse", "HEAD^{tree}"]);
+    f.git(&["branch", "keep", &second]);
+    f.git(&["config", "rebase.updateRefs", "true"]);
+
+    let result = execute(
+        f.runtime.clone(),
+        request(
+            &f,
+            RebaseAction::Squash {
+                commits: vec![second.clone(), first],
+                message: "Combined work\n\n# Reviewed together".into(),
+            },
+        ),
+    )
+    .unwrap()
+    .snapshot
+    .unwrap();
+    assert!(result.rebase.is_none());
+    assert_ne!(result.head, last);
+    assert_eq!(f.git(&["rev-parse", "HEAD^^"]), base);
+    assert_eq!(f.git(&["rev-parse", "HEAD^{tree}"]), tree);
+    assert_eq!(f.git(&["rev-parse", "keep"]).trim(), second);
+    assert_eq!(
+        f.git(&["show", "-s", "--format=%B", "HEAD^"]).trim(),
+        "Combined work\n\n# Reviewed together"
+    );
+    assert_eq!(
+        f.git(&["show", "-s", "--format=%s", "HEAD"]).trim(),
+        "Keep this change"
+    );
+}
+
+#[test]
+fn rejects_root_gaps_side_branches_merges_and_stale_squash_drafts() {
+    let (f, side, first, second) = fixture(false);
+    let third = commit(&f, "third.txt", "third\n", "Third change");
+    let root = f
+        .git(&["rev-parse", &format!("{first}^")])
+        .trim()
+        .to_owned();
+    for commits in [
+        vec![root, first.clone()],
+        vec![first.clone(), third.clone()],
+        vec![first.clone(), side],
+        vec![first.clone(), first.clone()],
+    ] {
+        let draft = request(
+            &f,
+            RebaseAction::Squash {
+                commits,
+                message: "Combined".into(),
+            },
+        );
+        assert!(execute(f.runtime.clone(), draft).is_err());
+        assert_eq!(f.git(&["rev-parse", "HEAD"]).trim(), third);
+    }
+    let stale = request(
+        &f,
+        RebaseAction::Squash {
+            commits: vec![first.clone(), second.clone()],
+            message: "Combined".into(),
+        },
+    );
+    f.git(&["merge", "--no-ff", "destination", "-m", "Merge side"]);
+    let merge = f.git(&["rev-parse", "HEAD"]).trim().to_owned();
+    assert!(execute(f.runtime.clone(), stale).is_err());
+    for commits in [vec![first, second], vec![third, merge.clone()]] {
+        let draft = request(
+            &f,
+            RebaseAction::Squash {
+                commits,
+                message: "Combined".into(),
+            },
+        );
+        assert!(execute(f.runtime.clone(), draft).is_err());
+        assert_eq!(f.git(&["rev-parse", "HEAD"]).trim(), merge);
+    }
+    assert!(f.git(&["status", "--porcelain"]).is_empty());
+}
+
+#[test]
+fn refuses_untracked_files_and_net_zero_selections_before_starting_a_squash() {
+    let (f, _, first, second) = fixture(false);
+    f.git(&["revert", "--no-edit", &second, &first]);
+    let tip = f.git(&["rev-parse", "HEAD"]).trim().to_owned();
+    let previous = f.git(&["rev-parse", "HEAD^"]).trim().to_owned();
+    let action = || RebaseAction::Squash {
+        commits: vec![first.clone(), second.clone(), previous.clone(), tip.clone()],
+        message: "Intentional net-zero change".into(),
+    };
+    fs::write(f.root.join("untracked.txt"), "keep me").unwrap();
+    assert!(execute(f.runtime.clone(), request(&f, action())).is_err());
+    assert_eq!(
+        fs::read_to_string(f.root.join("untracked.txt")).unwrap(),
+        "keep me"
+    );
+    assert_eq!(f.git(&["rev-parse", "HEAD"]).trim(), tip);
+    fs::remove_file(f.root.join("untracked.txt")).unwrap();
+
+    let error = execute(f.runtime.clone(), request(&f, action()))
+        .err()
+        .unwrap();
+    assert!(error.contains("empty commit"));
+    assert_eq!(f.git(&["rev-parse", "HEAD"]).trim(), tip);
+    assert!(f.git(&["status", "--porcelain"]).is_empty());
+    assert!(snapshot(f.runtime.clone(), display_path(&f.root))
+        .unwrap()
+        .rebase
+        .is_none());
+}

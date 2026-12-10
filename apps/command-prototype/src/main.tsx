@@ -4,6 +4,7 @@ import { invoke } from '@tauri-apps/api/core';
 import { open } from '@tauri-apps/plugin-dialog';
 import './style.css';
 import { RebaseDialog, type RebaseDraft, type RebasePlanEdit, type RebaseState } from './RebaseDialog';
+import { SquashDialog, type SquashDraft } from './SquashDialog';
 import { ConflictEditor, type ConflictView, type MergeIdentity, type MergeReview, type Resolution } from './ConflictEditor';
 
 type Commit = { sha: string; parents: string[]; subject: string; author: string; age: string; refs: string };
@@ -68,8 +69,8 @@ function Graph({ commits, selected, onSelect, picked, canPick, onPick }: {
         <div className="commit-content"><div className="commit-title">{commit.subject}</div><div className="commit-meta"><span className="avatar">{commit.author.slice(0, 1)}</span>{commit.author}<span>·</span>{commit.age}{commit.refs && <span className="ref-label">{commit.refs}</span>}</div></div>
         <code className="sha">{commit.sha.slice(0, 7)}</code>
       </button>
-      <input type="checkbox" className="commit-pick" aria-label={`Select ${commit.subject} (${commit.sha.slice(0, 7)}) for cherry-pick`}
-        title="Select for cherry-pick" checked={picked.includes(commit.sha)} disabled={!canPick || commit.parents.length > 1}
+      <input type="checkbox" className="commit-pick" aria-label={`Select ${commit.subject} (${commit.sha.slice(0, 7)})`}
+        title="Select commit" checked={picked.includes(commit.sha)} disabled={!canPick || commit.parents.length > 1}
         onChange={() => onPick(commit.sha)}/>
     </div>)}
     {!commits.length && <div className="empty small">No commits yet. This repository has an unborn branch.</div>}
@@ -122,7 +123,7 @@ function App() {
   const [refError, setRefError] = useState('');
   const refDialog = useRef<HTMLDialogElement>(null);
   const refInput = useRef<HTMLInputElement>(null);
-  const [rebaseDraft, setRebaseDraft] = useState<RebaseDraft | null>(null);
+  const [rebaseDraft, setRebaseDraft] = useState<RebaseDraft | SquashDraft | null>(null);
   const [mergeDraft, setMergeDraft] = useState<MergeDraft | null>(null);
   const [mergeError, setMergeError] = useState('');
   const mergeDialog = useRef<HTMLDialogElement>(null);
@@ -284,22 +285,28 @@ function App() {
     setRefDraft(null);
     setRebaseDraft({ action: 'cherry-pick', path: repo.path, head: repo.head, branch: repo.branch, commits, source });
   }
+  function beginSquash(commits: string[]) {
+    if (!repo || cannotRebase || commits.length < 2) return;
+    setRebaseDraft({ action: 'squash', path: repo.path, head: repo.head, branch: repo.branch, commits });
+  }
   function reviewRebaseStep(action: 'continue' | 'abort' | 'skip') {
     if (!repo?.rebase?.managed || busy) return;
     setRebaseDraft({ action, path: repo.path, head: repo.head, branch: repo.branch, rebase: repo.rebase });
   }
-  async function applyRebase(pivot: string | null, plan: RebasePlanEdit[] | null) {
+  async function applyRebase(pivot: string | null, plan: RebasePlanEdit[] | null, message?: string) {
     if (!rebaseDraft || busy) return;
     const draft = rebaseDraft;
     const cherryPick = draft.action === 'cherry-pick' || ('rebase' in draft && draft.rebase.cherry_pick);
-    setBusy(cherryPick ? 'Running cherry-pick…' : 'Running rebase…'); setError(''); setNotice('');
+    const squashing = draft.action === 'squash';
+    setBusy(squashing ? 'Squashing commits…' : cherryPick ? 'Running cherry-pick…' : 'Running rebase…'); setError(''); setNotice('');
     selectionEpoch.current++;
     setSelected('');
     try {
-      const outcome = await invoke<CommitOutcome>('rebase_branch', { request: { ...draft, pivot, plan } });
-      if (cherryPick) setPicked([]);
+      const request = squashing ? { ...draft, message } : { ...draft, pivot, plan };
+      const outcome = await invoke<CommitOutcome>('rebase_branch', { request });
+      if (cherryPick || squashing) setPicked([]);
       setRepo(outcome.snapshot);
-      setTitle(cherryPick
+      setTitle(squashing ? 'Squash result' : cherryPick
         ? draft.action === 'abort' ? 'Cherry-pick aborted' : 'Cherry-pick result'
         : draft.action === 'abort' ? 'Rebase aborted' : 'Rebase result');
       setScope('Actual Git result');
@@ -307,7 +314,7 @@ function App() {
       if (outcome.refresh_error) setError(`Git completed the action, but refreshing failed: ${outcome.refresh_error}. Reopen the repository.`);
       else if (outcome.snapshot?.rebase) setTab('changes');
       else if (draft.action === 'abort') setNotice(cherryPick ? 'Git restored the state before the cherry-pick.' : 'Git restored the pre-rebase state.');
-      else setNotice(cherryPick ? 'Git completed the cherry-pick.' : 'Git completed the rebase.');
+      else setNotice(squashing ? 'Git squashed the selected commits.' : cherryPick ? 'Git completed the cherry-pick.' : 'Git completed the rebase.');
     } catch (e) {
       setError(String(e));
       try {
@@ -315,7 +322,7 @@ function App() {
         setRepo(state);
         if (state.rebase) {
           setTab('changes');
-          if (state.rebase.cherry_pick) setPicked([]);
+          if (state.rebase.cherry_pick || squashing) setPicked([]);
         }
       } catch (refresh) {
         setRepo(null);
@@ -476,7 +483,7 @@ function App() {
   const staleMerge = !!mergeDraft && (mergeDraft.path !== repo?.path || mergeDraft.head !== repo?.head || mergeDraft.branch !== repo?.branch || (mergeDraft.abort ? mergeDraft.target !== repo?.merge_head : !!repo?.merge_head || (!!mergeDraft.source && repo?.branches.find(branch => branch.name === mergeDraft.source)?.oid !== mergeDraft.target)));
   const staleAmend = !!amend && (amend.head !== repo?.head || amend.branch !== repo?.branch);
   const selectedCommit = repo?.commits.find(commit => commit.sha === selected);
-  const cherryPickSelection = repo?.commits.filter(commit => picked.includes(commit.sha)).reverse().map(commit => commit.sha) ?? [];
+  const commitSelection = repo?.commits.filter(commit => picked.includes(commit.sha)).reverse().map(commit => commit.sha) ?? [];
   const replayLabel = repo?.rebase?.cherry_pick ? 'cherry-pick' : 'rebase';
   const staleBranch = !!branchDraft && (branchDraft.head !== repo?.head || branchDraft.branch !== repo?.branch);
   const staleRef = !!refDraft && (refDraft.head !== repo?.head || refDraft.branch !== repo?.branch || (!!refDraft.original && (refDraft.action === 'delete-tag' ? repo?.tags : repo?.branches)?.find(ref => ref.name === refDraft.original)?.oid !== refDraft.oid));
@@ -512,9 +519,12 @@ function App() {
         <button className="new-branch" disabled={!repo?.head || !!busy || !!amend || hasConflicts || !!repo?.rebase} onClick={() => beginRef('create-tag')}>New tag</button>
         {repo?.tags.map(tag => <div className="tag-item" key={tag.name}><button className="tag-select" aria-label={`Inspect tag ${tag.name}`} disabled={!!busy} onClick={() => void inspectTag(tag)} title={`${tag.name} · ${tag.oid}`}><span>{tag.name}</span><small>{tag.kind === 'tag' ? 'annotated' : tag.kind}</small></button><button aria-label={`Delete local tag ${tag.name}`} disabled={!!busy || !!amend || hasConflicts || !!repo?.rebase} onClick={() => beginRef('delete-tag', tag)}>×</button></div>)}<div className="sidebar-bottom"><div className="section-label">THIS BUILD</div><p>Real repository data.<br/>Stage, unstage and commit.<br/>In-memory action history.</p><small>Prototype only. Remote actions and interactive shells are not implemented.</small></div></aside>
       <main className={`main-panel ${repo && tab === 'changes' ? 'changes-mode' : ''}`}><div className="panel-heading"><div><h1>{tab === 'history' ? 'Commit history' : 'Working changes'}</h1><span>{repo?.branch ? <><Icon name="branch" size={13}/>{repo.branch}</> : 'Choose a repository'}</span></div><div className="count-pill">{tab === 'history' ? `${repo?.commits.length || 0} loaded` : `${repo?.files.length || 0} changes`}</div></div>{busy && <div className="loading-line">{busy}</div>}{repo ? tab === 'history' ? <>
-          {!!cherryPickSelection.length && <div className="graph-selection" aria-label="Cherry-pick selection">
-            <button disabled={cannotRebase} onClick={() => beginCherryPick(cherryPickSelection)}>
-              Cherry-pick selected ({cherryPickSelection.length})…
+          {!!commitSelection.length && <div className="graph-selection" aria-label="Commit selection">
+            <button disabled={cannotRebase} onClick={() => beginCherryPick(commitSelection)}>
+              Cherry-pick selected ({commitSelection.length})…
+            </button>
+            <button disabled={cannotRebase || commitSelection.length < 2} onClick={() => beginSquash(commitSelection)}>
+              Squash selected ({commitSelection.length})…
             </button>
             <button disabled={!!busy} onClick={() => setPicked([])}>Clear selection</button>
           </div>}
@@ -603,7 +613,10 @@ function App() {
         <div className="branch-dialog-actions"><button type="button" autoFocus disabled={!!busy} onClick={() => setMergeDraft(null)}>Cancel</button><button type="submit" className={mergeDraft.abort ? 'danger-button' : 'accent-button'} disabled={!!busy || staleMerge || (!mergeDraft.abort && mergeDraft.mode !== 'squash' && !mergeDraft.message.trim())}>{busy ? 'Working…' : mergeDraft.abort ? 'Abort merge' : mergeDraft.mode === 'squash' ? 'Squash into staging' : 'Merge'}</button></div>
       </form>}
     </dialog>
-    {rebaseDraft && <RebaseDialog draft={rebaseDraft} commits={repo?.commits ?? []} busy={!!busy} onCancel={() => setRebaseDraft(null)} onApply={(pivot, plan) => void applyRebase(pivot, plan)}/>}
+    {rebaseDraft?.action === 'squash' && <SquashDialog draft={rebaseDraft} busy={!!busy}
+      stale={rebaseDraft.path !== repo?.path || rebaseDraft.head !== repo?.head || rebaseDraft.branch !== repo?.branch || !!repo?.rebase}
+      onCancel={() => setRebaseDraft(null)} onApply={message => void applyRebase(null, null, message)}/>}
+    {rebaseDraft && rebaseDraft.action !== 'squash' && <RebaseDialog draft={rebaseDraft} commits={repo?.commits ?? []} busy={!!busy} onCancel={() => setRebaseDraft(null)} onApply={(pivot, plan) => void applyRebase(pivot, plan)}/>}
     <footer><div><span className="footer-dot"/>{busy || (watching ? 'Live repository checks are running' : 'Ready')}<span className="footer-separator">/</span><Icon name="branch" size={12}/>{repo?.branch || 'No repository'}</div><div>Local session only<span className="footer-separator">/</span>Merge workflow prototype</div></footer>
   </div>;
 }
