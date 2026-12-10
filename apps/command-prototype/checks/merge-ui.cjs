@@ -57,6 +57,12 @@ async function run() {
           if (command === 'record_interface') { fixture.panel.push(args.action); return; }
           if (command === 'inspect_commit') return 'Explicit UI fixture commit details';
           if (command === 'open_repository') return structuredClone(fixture.state);
+          if (command === 'list_stashes') return [{ selector: 'stash@{0}', oid: incoming, subject: 'On main: Local draft' }];
+          if (command === 'inspect_stash') return '+stash patch';
+          if (command === 'change_stash') {
+            fixture.stash = structuredClone(args);
+            return { output: 'Fixture stash result', snapshot: structuredClone(fixture.state), refresh_error: null };
+          }
           if (command === 'historical_files') return ['literal [file].txt', 'another.txt'];
           if (command === 'change_history') {
             const request = structuredClone(args.request);
@@ -455,8 +461,32 @@ async function run() {
     assert.deepEqual(await page.evaluate(() => window.mergeFixture.history), [{ action: 'revert', target }]);
     await page.close();
 
+    page = await pageFor('dirty');
+    await page.getByRole('button', { name: 'Stash changes…' }).click();
+    const createStash = page.getByRole('dialog', { name: 'Create stash' });
+    await createStash.getByLabel('Stash name').fill('Local draft');
+    await createStash.getByLabel('Include untracked files').check();
+    await createStash.getByRole('button', { name: 'Create stash' }).click();
+    await page.getByRole('status').filter({ hasText: 'Fixture stash result' }).waitFor();
+    assert.deepEqual(await page.evaluate(() => window.mergeFixture.stash), {
+      target: { path: target.path, head: target.head, branch: target.branch },
+      action: { action: 'create', message: 'Local draft', untracked: true },
+    });
+    await page.getByRole('button', { name: 'Stashes…', exact: true }).click();
+    const stashes = page.getByRole('dialog', { name: 'Stashes' });
+    await stashes.getByLabel('Saved stash').selectOption('stash@{0}');
+    await stashes.getByLabel('Stash patch').filter({ hasText: '+stash patch' }).waitFor();
+    await stashes.getByRole('button', { name: 'Delete…' }).click();
+    await stashes.getByRole('button', { name: 'Keep stash' }).click();
+    await stashes.getByRole('button', { name: 'Pop stash' }).click();
+    await stashes.waitFor({ state: 'hidden' });
+    assert.deepEqual(await page.evaluate(() => window.mergeFixture.stash.action), {
+      action: 'pop', entry: { selector: 'stash@{0}', oid: 'b'.repeat(40), subject: 'On main: Local draft' },
+    });
+    await page.close();
+
     assert.deepEqual(errors, []);
-    console.log('Chromium IPC fixture checks passed for merge, rebase, cherry-pick, squash, reset, revert and historical restore.');
+    console.log('Chromium IPC fixture checks passed for merge, rebase, cherry-pick, squash, reset, revert, historical restore and stash management.');
   } finally {
     if (browser) await browser.close();
     server.kill();

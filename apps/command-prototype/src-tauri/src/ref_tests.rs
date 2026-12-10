@@ -367,3 +367,65 @@ mod rebase_tests;
 
 #[path = "history_tests.rs"]
 mod history_tests;
+
+fn run_stash(f: &Fixture, action: stash::StashAction) -> Result<CommitOutcome, String> {
+    let target = stash::StashTarget {
+        path: display_path(&f.root),
+        head: f.git(&["rev-parse", "HEAD"]).trim().into(),
+        branch: "main".into(),
+    };
+    stash::execute(f.runtime.clone(), target, action)
+}
+
+#[test]
+fn stash_creation_inspection_apply_pop_and_drop_preserve_the_expected_git_state() {
+    use stash::StashAction::*;
+
+    let f = Fixture::new();
+    f.dirty();
+    run_stash(&f, Create { message: "Local draft".into(), untracked: true }).unwrap();
+    assert!(f.git(&["status", "--porcelain"]).is_empty());
+
+    let list = || stash::entries(&f.runtime, &f.root).unwrap();
+    let entry = list().remove(0);
+    assert_eq!(entry.subject, "On main: Local draft");
+    let patch = stash::inspect(&f.runtime, &display_path(&f.root), &entry).unwrap();
+    assert!(patch.contains("+working") && patch.contains("untracked.txt"));
+
+    run_stash(&f, Apply { entry }).unwrap();
+    f.assert_dirty();
+    assert_eq!(list().len(), 1);
+    f.git(&["reset", "--hard", "HEAD"]);
+    fs::remove_file(f.root.join("untracked.txt")).unwrap();
+
+    run_stash(&f, Pop { entry: list().remove(0) }).unwrap();
+    f.assert_dirty();
+    assert!(list().is_empty());
+
+    run_stash(&f, Create { message: "Discard this".into(), untracked: false }).unwrap();
+    run_stash(&f, Drop { entry: list().remove(0) }).unwrap();
+    assert!(list().is_empty());
+    assert_eq!(f.git(&["status", "--porcelain"]), "?? untracked.txt\n");
+}
+
+#[test]
+fn stash_pop_retains_conflicted_entry_and_stale_selection_cannot_drop_another_entry() {
+    use stash::StashAction::*;
+
+    let f = Fixture::new();
+    fs::write(f.root.join("file.txt"), "stash contents\n").unwrap();
+    run_stash(&f, Create { message: "First".into(), untracked: false }).unwrap();
+    let list = || stash::entries(&f.runtime, &f.root).unwrap();
+    let stale_entry = list().remove(0);
+    fs::write(f.root.join("second.txt"), "other work\n").unwrap();
+    run_stash(&f, Create { message: "Second".into(), untracked: true }).unwrap();
+    assert!(run_stash(&f, Drop { entry: stale_entry }).is_err());
+    assert_eq!(list().len(), 2);
+
+    fs::write(f.root.join("file.txt"), "competing contents\n").unwrap();
+    f.git(&["commit", "-am", "Competing commit"]);
+    let entry = list().remove(1);
+    assert!(run_stash(&f, Pop { entry }).is_err());
+    assert_eq!(list().len(), 2);
+    assert!(f.git(&["status", "--porcelain"]).contains("UU file.txt"));
+}

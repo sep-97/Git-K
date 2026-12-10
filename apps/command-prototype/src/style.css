@@ -94,3 +94,9 @@
   padding: 4px;
   user-select: none;
 }
+
+.stash-preview {
+  max-height: 45vh;
+  overflow: auto;
+  white-space: pre;
+}

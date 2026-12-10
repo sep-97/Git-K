@@ -5,6 +5,7 @@ import { open } from '@tauri-apps/plugin-dialog';
 import './style.css';
 import { RebaseDialog, type RebaseDraft, type RebasePlanEdit, type RebaseState } from './RebaseDialog';
 import { SquashDialog, type SquashDraft } from './SquashDialog';
+import { StashDialog, type StashAction } from './StashDialog';
 import { HistoryDialog, type HistoryAction, type HistoryDraft } from './HistoryDialog';
 import { ConflictEditor, type ConflictView, type MergeIdentity, type MergeReview, type Resolution } from './ConflictEditor';
 
@@ -97,6 +98,7 @@ function Changes({ files, selected, busy, onSelect, onChange, onConflict }: { fi
   return <div className="changes-list"><div className="changes-summary">Staging updates Git's index. Your working files stay in place.</div>{!!conflicts.length && <div className="conflict-notice">{conflicts.length} unresolved conflict(s). {onConflict ? 'Select a file to resolve it.' : 'Use Git to resolve this operation, then refresh.'}{conflicts.map(file => <button key={file.path} disabled={busy} onClick={() => onConflict ? onConflict(file.path) : onSelect(file, 'unstaged')}>{file.path}</button>)}</div>}{group('unstaged', unstaged)}{group('staged', staged)}</div>;
 }
 function App() {
+  const [stashDialog, setStashDialog] = useState<'create' | 'manage' | null>(null);
   const [repo, setRepo] = useState<Snapshot | null>(null);
   const [path, setPath] = useState('');
   const [events, setEvents] = useState<Event[]>([]);
@@ -294,6 +296,30 @@ function App() {
   function beginHistory(action: HistoryAction['action'], commit: Commit) {
     if (!repo || historyUnavailable) return;
     setHistoryDraft({ action, target: { path: repo.path, head: repo.head, branch: repo.branch, commit: commit.sha }, subject: commit.subject });
+  }
+  async function changeStash(action: StashAction) {
+    if (!repo || historyUnavailable) return;
+    const { path, head, branch } = repo;
+    setBusy('Running stash action…'); setError(''); setNotice('');
+    selectionEpoch.current++;
+    try {
+      const outcome = await invoke<CommitOutcome>('change_stash', { target: { path, head, branch }, action });
+      setRepo(outcome.snapshot);
+      if (outcome.refresh_error) setError(`Git completed the stash action. Refresh failed: ${outcome.refresh_error}`);
+      else setNotice(outcome.output.trim() || 'Git completed the stash action.');
+    } catch (reason) {
+      setError(String(reason));
+      try {
+        setRepo(await invoke<Snapshot>('open_repository', { path }));
+      } catch (refreshError) {
+        setRepo(null);
+        setError(`${String(reason)} · Refresh failed: ${String(refreshError)}`);
+      }
+    } finally {
+      setStashDialog(null); setBusy(''); setTab('changes');
+      setSelected(''); setTitle('Stash action'); setScope(path);
+      setDetail('See Action history for the Git command and output.');
+    }
   }
   async function applyHistory(action: HistoryAction) {
     if (!historyDraft || busy) return;
@@ -529,7 +555,7 @@ function App() {
   return <div className="app">
     <header className="titlebar"><div className="brand"><span className="brand-icon"><Icon name="branch" size={23}/></span>Git-K<span className="prototype-badge">EXECUTION PROTOTYPE</span></div><div className="window-note">Tauri <span>·</span> Rust <span>·</span> React</div></header>
     <div className="repo-tab"><Icon name="folder" size={16}/><span>{repoName}</span><span className="tab-dot"/><span className="tab-caption">Local repository</span></div>
-    <div className="toolbar"><div className="path-control"><Icon name="folder"/><input aria-label="Repository folder" value={path} disabled={!!busy} onChange={e => setPath(e.target.value)} onKeyDown={e => { if (e.key === 'Enter' && !busy) void load(path); }}/><button onClick={() => void load(path)} disabled={!!busy} className="path-open">Open</button></div><button onClick={() => void browse()} disabled={!!busy}><Icon name="folder"/>Browse</button><div className="toolbar-divider"/><button onClick={() => repo && void load(repo.path)} disabled={!repo || !!busy}><Icon name="refresh"/>Refresh</button><button onClick={() => void demo()} disabled={!!busy} className="accent-button">Create demo workspace</button></div>
+    <div className="toolbar"><div className="path-control"><Icon name="folder"/><input aria-label="Repository folder" value={path} disabled={!!busy} onChange={e => setPath(e.target.value)} onKeyDown={e => { if (e.key === 'Enter' && !busy) void load(path); }}/><button onClick={() => void load(path)} disabled={!!busy} className="path-open">Open</button></div><button onClick={() => void browse()} disabled={!!busy}><Icon name="folder"/>Browse</button><div className="toolbar-divider"/><button onClick={() => repo && void load(repo.path)} disabled={!repo || !!busy}><Icon name="refresh"/>Refresh</button><button disabled={historyUnavailable || !repo?.files.length} onClick={() => setStashDialog('create')}>Stash changes…</button><button onClick={() => void demo()} disabled={!!busy} className="accent-button">Create demo workspace</button></div>
     <div className="question"><span className="question-dot"/><span><strong>From changes to commits.</strong> Stage files, write a message and see the actual Git commands and results.</span><span className="read-only-tag">Commits include staged changes only</span></div>
     {error && <div className="error-banner" role="alert"><span>{error}</span><button onClick={() => setError('')} aria-label="Dismiss message"><Icon name="close" size={14}/></button></div>}
     {notice && <div className="notice-banner" role="status"><Icon name="check" size={15}/><span>{notice}</span></div>}
@@ -549,7 +575,7 @@ function App() {
       </div>}
     </div>}
     <div className="workspace">
-      <aside className="sidebar"><div className="sidebar-repo"><div className="repo-avatar">{repoName.slice(0, 1).toUpperCase()}</div><div><strong>{repoName}</strong><small>{repo ? 'Repository connected' : 'Open a folder to begin'}</small></div></div><div className="section-label">WORKSPACE</div><button className={`side-action ${tab === 'history' ? 'active' : ''}`} onClick={() => setTab('history')}><Icon name="history"/>Commit history<span>{repo?.commits.length || 0}</span></button><button className={`side-action ${tab === 'changes' ? 'active' : ''}`} onClick={() => setTab('changes')}><Icon name="file"/>Working changes<span>{repo?.files.length || 0}</span></button><div className="section-label">LOCAL BRANCHES <span>{repo?.branches.length || 0}</span></div>
+      <aside className="sidebar"><div className="sidebar-repo"><div className="repo-avatar">{repoName.slice(0, 1).toUpperCase()}</div><div><strong>{repoName}</strong><small>{repo ? 'Repository connected' : 'Open a folder to begin'}</small></div></div><div className="section-label">WORKSPACE</div><button className={`side-action ${tab === 'history' ? 'active' : ''}`} onClick={() => setTab('history')}><Icon name="history"/>Commit history<span>{repo?.commits.length || 0}</span></button><button className={`side-action ${tab === 'changes' ? 'active' : ''}`} onClick={() => setTab('changes')}><Icon name="file"/>Working changes<span>{repo?.files.length || 0}</span></button><button className="side-action" disabled={!repo || !!busy} onClick={() => setStashDialog('manage')}><Icon name="history"/>Stashes…</button><div className="section-label">LOCAL BRANCHES <span>{repo?.branches.length || 0}</span></div>
         <button className="new-branch" disabled={!repo?.head || !!busy || !!amend || hasConflicts || !!repo?.rebase} onClick={() => beginBranch()}><Icon name="branch" size={14}/>New branch</button>
         {amend && <p className="branch-hint">Cancel amend before changing branches.</p>}
         {repo?.branches.map(branch => <div className={`branch-item ${branch.name === repo.branch ? 'current' : ''}`} key={branch.name}><Icon name="branch" size={15}/><span title={`${branch.name} · ${branch.oid}`}>{branch.name}</span>{branch.name === repo.branch ? <span className="current-dot"/> : <button aria-label={`Checkout ${branch.name}`} disabled={!!busy || !!amend || hasConflicts || !!repo.rebase} onClick={() => void changeBranch(branch.name, null, true)}>Checkout</button>}<button aria-label={`Manage branch ${branch.name}`} disabled={!!busy || !!amend || hasConflicts || !!repo?.rebase} onClick={() => beginRef('rename-branch', branch)}>⋯</button></div>)}
@@ -659,6 +685,8 @@ function App() {
       stale={rebaseDraft.path !== repo?.path || rebaseDraft.head !== repo?.head || rebaseDraft.branch !== repo?.branch || !!repo?.rebase}
       onCancel={() => setRebaseDraft(null)} onApply={message => void applyRebase(null, null, message)}/>}
     {rebaseDraft && rebaseDraft.action !== 'squash' && <RebaseDialog draft={rebaseDraft} commits={repo?.commits ?? []} busy={!!busy} onCancel={() => setRebaseDraft(null)} onApply={(pivot, plan) => void applyRebase(pivot, plan)}/>}
+    {repo && stashDialog && <StashDialog path={repo.path} creating={stashDialog === 'create'}
+      busy={!!busy} blocked={historyUnavailable} onClose={() => setStashDialog(null)} onAction={action => void changeStash(action)}/>}
     {historyDraft && <HistoryDialog draft={historyDraft} busy={!!busy} trackedChanges={trackedChanges}
       stale={historyDraft.target.path !== repo?.path || historyDraft.target.head !== repo?.head || historyDraft.target.branch !== repo?.branch || !!repo?.merge_head || !!repo?.rebase || !!repo?.revert_head}
       onCancel={() => setHistoryDraft(null)} onApply={action => void applyHistory(action)}/>}

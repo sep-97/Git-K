@@ -125,3 +125,18 @@ Select a commit in the history graph and use the inspector to review the action.
 The app checks the reviewed HEAD, branch, and pending operations before running Git. Hard reset and restore refuse collisions with untracked or ignored paths. Hard reset, revert, and restore refuse changes that touch submodule paths. Restore also refuses tracked file/directory layout collisions and local edits to selected files. Git subprocesses and their exit results appear in Action history. An external process can still change the repository between a check and a write.
 
 The frontend build, 54 headless Rust tests on real Git repositories, and Chromium IPC fixture checks passed on Linux. Tests cover each reset's ref, index and working-file effects, `ORIG_HEAD`, real revert conflicts, literal multi-file restore, a locked index, stale requests, and preservation of ignored and submodule files. The Chromium fixture covers Escape cancellation, mode selection, multi-file restore with Action history collapsed, and the pending revert display. Native Linux build verification stopped at the missing `glib-2.0` development dependency. Native Windows and matching reference verification remain pending.
+
+## Stash changes
+
+Use **Stash changes…** in the toolbar to save staged and unstaged tracked changes under
+a name. Enable **Include untracked files** to save those files as well. Use **Stashes…**
+in the sidebar to select a saved entry and inspect its patch.
+
+**Apply and keep** restores the saved index and working changes and retains the entry.
+**Pop stash** also removes the entry after Git successfully restores it. If Git
+reports conflicts, the app refreshes Working changes and the stash remains available.
+Resolve the files in Git and refresh the view. **Delete…** opens a confirmation before
+removing the selected entry. Stash actions use the existing Git command history.
+
+Editing a saved stash name and selecting individual files to stash or restore remain
+future work. The native desktop and matching-reference workflows still need verification.
