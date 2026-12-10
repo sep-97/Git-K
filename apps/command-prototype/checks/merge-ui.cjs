@@ -1,5 +1,5 @@
 // Browser contract checks use an explicit IPC fixture. Real Git outcomes are
-// checked separately by src-tauri/src/merge_tests.rs; this is not native evidence.
+// checked separately by the Rust integration tests against disposable repositories.
 const { chromium } = require('playwright');
 const assert = require('node:assert/strict');
 const { spawn } = require('node:child_process');
@@ -30,10 +30,10 @@ async function run() {
       await page.addInitScript(({ kind }) => {
         const head = 'a'.repeat(40), incoming = 'b'.repeat(40);
         window.mergeFixture = {
-          state: { path: '/merge-ui-fixture', branch: kind === 'detached' ? 'Detached HEAD' : 'main', head, merge_head: '', files: kind === 'dirty' ? [{ path: 'draft.txt', state: ' M', previous: null }] : [],
+          state: { path: '/merge-ui-fixture', branch: kind === 'detached' ? 'Detached HEAD' : 'main', head, merge_head: '', revert_head: '', files: kind === 'dirty' ? [{ path: 'draft.txt', state: ' M', previous: null }] : [],
             commits: [{ sha: incoming, parents: [head], subject: 'Incoming topic', author: 'Fixture', age: 'now', refs: 'topic&literal' }, { sha: head, parents: [], subject: 'Current history', author: 'Fixture', age: 'now', refs: 'main' }],
             branches: [{ name: 'main', oid: head, kind: 'commit' }, { name: 'topic&literal', oid: incoming, kind: 'commit' }], tags: [] },
-          requests: [], rebases: [], steps: [], behavior: kind, panel: [],
+          requests: [], rebases: [], steps: [], history: [], behavior: kind, panel: [],
         };
         if (kind.startsWith('cherry-pick') || kind.startsWith('squash-selection')) {
           window.mergeFixture.state.commits.unshift({
@@ -57,6 +57,19 @@ async function run() {
           if (command === 'record_interface') { fixture.panel.push(args.action); return; }
           if (command === 'inspect_commit') return 'Explicit UI fixture commit details';
           if (command === 'open_repository') return structuredClone(fixture.state);
+          if (command === 'historical_files') return ['literal [file].txt', 'another.txt'];
+          if (command === 'change_history') {
+            const request = structuredClone(args.request);
+            fixture.history.push(request);
+            if (request.action === 'reset') fixture.state.head = request.target.commit;
+            if (request.action === 'restore') fixture.state.files = request.files.map(path => ({ path, state: 'M ', previous: null }));
+            if (request.action === 'revert') {
+              fixture.state.revert_head = request.target.commit;
+              fixture.state.files = [{ path: 'file.txt', state: 'UU', previous: null }];
+              throw 'Fixture revert conflict';
+            }
+            return { output: 'Fixture Git result', snapshot: structuredClone(fixture.state), refresh_error: null };
+          }
           if (command === 'inspect_conflict') {
             const file = args.file;
             if (file === 'binary.dat') return { file, revision: 'binary-1', current_exists: true, incoming_exists: true, current: null, incoming: null, output: null, marker_size: 7, external_tool: 'fixture', can_take_side: true };
@@ -402,8 +415,48 @@ async function run() {
     assert.equal(await page.evaluate(() => window.mergeFixture.rebases.length), 0);
     await page.close();
 
+    page = await pageFor('dirty');
+    await page.getByRole('button', { name: 'Reset main here…' }).click();
+    const reset = page.getByRole('dialog', { name: 'Reset current branch' });
+    const resetMode = reset.getByRole('combobox', { name: 'Reset mode' });
+    const resetButton = reset.getByRole('button', { name: 'Reset branch' });
+    await resetMode.selectOption('hard');
+    assert.equal(await resetButton.isDisabled(), true);
+    await page.keyboard.press('Escape');
+    await reset.waitFor({ state: 'hidden' });
+    assert.deepEqual(await page.evaluate(() => window.mergeFixture.history), []);
+    await page.getByRole('button', { name: 'Reset main here…' }).click();
+    await resetMode.selectOption('mixed');
+    await resetButton.click();
+    await page.getByRole('status').filter({ hasText: 'Reset main to bbbbbbb' }).waitFor();
+    const target = { path: '/merge-ui-fixture', head: 'a'.repeat(40), branch: 'main', commit: 'b'.repeat(40) };
+    assert.deepEqual(await page.evaluate(() => window.mergeFixture.history), [{ action: 'reset', mode: 'mixed', target }]);
+    await page.close();
+
+    page = await pageFor();
+    await page.getByRole('button', { name: /Action history/ }).click();
+    await page.getByRole('button', { name: 'Restore files from this commit…' }).click();
+    const restore = page.getByRole('dialog', { name: 'Restore historical files' });
+    const restoreButton = restore.getByRole('button', { name: 'Restore and stage' });
+    assert.equal(await restoreButton.isDisabled(), true);
+    await restore.getByRole('checkbox', { name: 'literal [file].txt' }).check();
+    await restore.getByRole('checkbox', { name: 'another.txt' }).check();
+    await restoreButton.click();
+    await page.getByRole('status').filter({ hasText: 'Restored and staged 2 files.' }).waitFor();
+    assert.deepEqual(await page.evaluate(() => window.mergeFixture.history), [{ action: 'restore', files: ['literal [file].txt', 'another.txt'], target }]);
+    assert.deepEqual(await page.evaluate(() => window.mergeFixture.panel), ['Activity panel collapsed']);
+    await page.close();
+
+    page = await pageFor();
+    await page.getByRole('button', { name: 'Revert this commit…' }).click();
+    await page.getByRole('dialog', { name: 'Revert commit' }).getByRole('button', { name: 'Create revert commit' }).click();
+    await page.getByRole('status').filter({ hasText: 'Revert in progress on main' }).waitFor();
+    assert.equal(await page.getByRole('form', { name: 'Create commit' }).count(), 0);
+    assert.deepEqual(await page.evaluate(() => window.mergeFixture.history), [{ action: 'revert', target }]);
+    await page.close();
+
     assert.deepEqual(errors, []);
-    console.log('Chromium IPC fixture checks passed for merge, rebase, cherry-pick and squash, including reviewed payloads, drag and keyboard controls, reset, conflict recovery and collapsed activity.');
+    console.log('Chromium IPC fixture checks passed for merge, rebase, cherry-pick, squash, reset, revert and historical restore.');
   } finally {
     if (browser) await browser.close();
     server.kill();

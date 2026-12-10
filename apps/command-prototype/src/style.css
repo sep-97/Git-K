@@ -13,6 +13,7 @@
 
 .detached-banner{display:flex;align-items:center;justify-content:space-between;gap:16px;padding:10px 20px;background:#352d22;border-bottom:1px solid #665337;color:#e6c58b;font-size:11px;flex-shrink:0}.detached-banner>div{min-width:0}.detached-banner strong,.detached-banner span{display:block;overflow-wrap:anywhere;line-height:1.6}.detached-banner code{font-size:10px}.detached-banner button{flex-shrink:0;font-size:11px}
 .branch-dialog select{width:100%;background:#10151e;color:#d9dfeb;border:1px solid #47516a;border-radius:5px;padding:10px;font-size:12px}.branch-dialog select:focus-visible{outline:2px solid #aa96ff;outline-offset:2px}
+.historical-files{max-height:230px;overflow:auto;border:1px solid #47516a;border-radius:5px;padding:4px 10px}.branch-dialog .historical-files label{display:flex;align-items:baseline;gap:8px;margin:0;padding:7px 0;overflow-wrap:anywhere;white-space:pre-wrap}.historical-files input{accent-color:#a58cfa;flex-shrink:0}
 
 .merge-banner-actions,.conflict-tools{display:flex;flex-wrap:wrap;align-items:center;gap:8px}
 .conflict-dialog{width:min(960px,94vw)}

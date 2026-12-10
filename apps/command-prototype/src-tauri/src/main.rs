@@ -6,6 +6,8 @@ mod rebase;
 #[cfg(any(feature = "desktop", test))]
 mod conflicts;
 #[cfg(any(feature = "desktop", test))]
+mod history;
+#[cfg(any(feature = "desktop", test))]
 use conflicts::*;
 use std::{
     fs,
@@ -170,7 +172,7 @@ struct Commit { sha: String, parents: Vec<String>, subject: String, author: Stri
 #[derive(Serialize)]
 struct LocalRef { name: String, oid: String, kind: String }
 #[derive(Serialize)]
-struct Snapshot { path: String, branch: String, head: String, merge_head: String, #[cfg(any(feature = "desktop", test))] rebase: Option<rebase::RebaseState>, files: Vec<FileChange>, commits: Vec<Commit>, branches: Vec<LocalRef>, tags: Vec<LocalRef> }
+struct Snapshot { path: String, branch: String, head: String, merge_head: String, revert_head: String, #[cfg(any(feature = "desktop", test))] rebase: Option<rebase::RebaseState>, files: Vec<FileChange>, commits: Vec<Commit>, branches: Vec<LocalRef>, tags: Vec<LocalRef> }
 #[derive(Serialize)]
 struct CommitOutcome { output: String, snapshot: Option<Snapshot>, refresh_error: Option<String> }
 #[derive(Clone, serde::Deserialize)]
@@ -179,11 +181,14 @@ struct MergeRequest {
     target: String, source_branch: Option<String>, mode: String, message: String, abort: bool,
 }
 fn merge_head(runtime: &Runtime, root: &Path) -> Result<String, String> {
-    let path = runtime.git(root, &["rev-parse", "--git-path", "MERGE_HEAD"])?;
+    operation_head(runtime, root, "MERGE_HEAD")
+}
+fn operation_head(runtime: &Runtime, root: &Path, marker: &str) -> Result<String, String> {
+    let path = runtime.git(root, &["rev-parse", "--git-path", marker])?;
     match fs::read_to_string(root.join(path.trim())) {
         Ok(value) => Ok(value.trim().into()),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(String::new()),
-        Err(error) => Err(format!("Could not read the current merge state: {error}")),
+        Err(error) => Err(format!("Could not read {marker}: {error}")),
     }
 }
 fn protect_merge_paths(runtime: &Runtime, root: &Path, tree_oid: &str) -> Result<(), String> {
@@ -366,7 +371,8 @@ fn snapshot(runtime: Runtime, input: String) -> Result<Snapshot, String> {
         }).collect()
     } else { Vec::new() };
     let merge_head = merge_head(&runtime, &path)?;
-    Ok(Snapshot { path: display_path(&path), branch: if branch.trim().is_empty() { "Detached HEAD".into() } else { branch.trim().into() }, head: head.trim().into(), merge_head, #[cfg(any(feature = "desktop", test))] rebase: rebase::state(&runtime, &path)?, files, commits, branches, tags })
+    let revert_head = operation_head(&runtime, &path, "REVERT_HEAD")?;
+    Ok(Snapshot { path: display_path(&path), branch: if branch.trim().is_empty() { "Detached HEAD".into() } else { branch.trim().into() }, head: head.trim().into(), merge_head, revert_head, #[cfg(any(feature = "desktop", test))] rebase: rebase::state(&runtime, &path)?, files, commits, branches, tags })
 }
 #[cfg(feature = "desktop")]
 #[tauri::command]
@@ -736,7 +742,7 @@ async fn create_demo(runtime: tauri::State<'_, Runtime>) -> Result<String, Strin
 #[cfg(feature = "desktop")]
 fn main() {
     tauri::Builder::default().plugin(tauri_plugin_dialog::init()).manage(Runtime::default())
-        .invoke_handler(tauri::generate_handler![initial_path, record_interface, journal, open_repository, inspect_file, change_index, latest_message, create_commit, change_branch, merge_branch, rebase::rebase_branch, rebase::preview_rebase_plan, rebase::preview_cherry_pick, rebase::preview_squash, inspect_conflict, apply_conflict, review_pending_merge, complete_pending_merge, edit_reference, inspect_tag, inspect_commit, watch_repository, stop_watch, demonstrate_failure, create_demo])
+        .invoke_handler(tauri::generate_handler![initial_path, record_interface, journal, open_repository, inspect_file, change_index, latest_message, create_commit, change_branch, merge_branch, rebase::rebase_branch, rebase::preview_rebase_plan, rebase::preview_cherry_pick, rebase::preview_squash, history::historical_files, history::change_history, inspect_conflict, apply_conflict, review_pending_merge, complete_pending_merge, edit_reference, inspect_tag, inspect_commit, watch_repository, stop_watch, demonstrate_failure, create_demo])
         .run(tauri::generate_context!()).expect("Could not launch Git-K prototype");
 }
 
