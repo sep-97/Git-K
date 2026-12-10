@@ -53,3 +53,12 @@ A source checkpoint can contain multiple subcases. The primary owner keeps compl
 ## Publication
 
 Published from the user-approved breakdown on October 30, 2026. The reviewed planning snapshot is commit 54a029b8beaad7203adcca2c44631c96b1c6b798. This file now owns the work state and acceptance criteria.
+
+## Prototype evidence — December 10, 2026
+
+[Stash changes](../../../apps/command-prototype/README.md#stash-changes) adds toolbar creation
+with a name and optional untracked files, sidebar listing and patch preview, apply, pop,
+and confirmed deletion. Disposable Git repositories cover index and worktree restoration,
+retention after a conflicted pop, and rejection of a stale stash selection. The matching
+graph and commit-panel routes, editing a saved message, and native parity verification
+remain pending.
