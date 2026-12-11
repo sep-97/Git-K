@@ -429,3 +429,6 @@ fn stash_pop_retains_conflicted_entry_and_stale_selection_cannot_drop_another_en
     assert_eq!(list().len(), 2);
     assert!(f.git(&["status", "--porcelain"]).contains("UU file.txt"));
 }
+
+#[path = "ignore_tests.rs"]
+mod ignore_tests;

@@ -9,6 +9,7 @@ import { RepositoryTools, type Tool, type ToolAction } from './RepositoryTools';
 import { RebaseDialog, type RebaseDraft, type RebasePlanEdit, type RebaseState } from './RebaseDialog';
 import { SquashDialog, type SquashDraft } from './SquashDialog';
 import { StashDialog, type StashAction } from './StashDialog';
+import { IgnoreDialog, type IgnoreTarget } from './IgnoreDialog';
 import { HistoryDialog, type HistoryAction, type HistoryDraft } from './HistoryDialog';
 import { ConflictEditor, type ConflictView, type MergeIdentity, type MergeReview, type Resolution } from './ConflictEditor';
 
@@ -20,6 +21,7 @@ type Snapshot = { path: string; branch: string; head: string; merge_head: string
 type RefAction = 'rename-branch' | 'delete-branch' | 'create-tag' | 'delete-tag' | 'checkout-commit';
 type RefDraft = { action: RefAction; name: string; original: string; oid: string; label: string; annotated: boolean; message: string; head: string; branch: string };
 type CommitOutcome = { output: string; snapshot: Snapshot | null; refresh_error: string | null };
+type IgnoreOutcome = { result: CommitOutcome; warning: string | null };
 type MergeMode = 'normal' | 'merge-commit' | 'squash';
 type MergeDraft = { path: string; head: string; branch: string; target: string; source: string | null; label: string; mode: MergeMode; message: string; abort: boolean };
 type Event = { seq: number; operation: number; timestamp: number; kind: string; text: string };
@@ -103,6 +105,7 @@ function Changes({ files, selected, busy, onSelect, onChange, onConflict }: { fi
 function App() {
   const [stashDialog, setStashDialog] = useState<'create' | 'manage' | null>(null);
   const [repo, setRepo] = useState<Snapshot | null>(null);
+  const [ignoreTarget, setIgnoreTarget] = useState<IgnoreTarget | null>(null);
   const [path, setPath] = useState('');
   const [events, setEvents] = useState<Event[]>([]);
   const [preferences, setPreferences] = useState(readPreferences);
@@ -229,6 +232,12 @@ function App() {
     setSelected(`${side}:${file.path}`); setScope(file.state === '??' ? 'Untracked file · local content read' : side === 'staged' ? 'Staged · HEAD → index' : 'Unstaged · index → working tree'); setTitle(file.path); setDetail('Reading file…');
     try { const value = await invoke<string>('inspect_file', { path: repo.path, file: file.path, side: file.state === '??' && side === 'unstaged' ? 'untracked' : side }); if (epoch === selectionEpoch.current) setDetail(value || 'No textual diff for this selection.'); }
     catch (e) { if (epoch === selectionEpoch.current) setDetail(String(e)); }
+  }
+  function ignoreDone({ result, warning }: IgnoreOutcome) {
+    selectionEpoch.current++;
+    setRepo(result.snapshot); setSelected('');
+    setTitle('Ignore rule'); setScope('Working tree / index'); setDetail(result.output); setNotice(result.output);
+    setError([warning, result.refresh_error && `Could not refresh the repository. ${result.refresh_error}`].filter(Boolean).join(' '));
   }
   async function changeIndex(file: FileChange | null, stage: boolean) {
     if (!repo || busy) return;
@@ -608,6 +617,7 @@ function App() {
   const staleMerge = !!mergeDraft && (mergeDraft.path !== repo?.path || mergeDraft.head !== repo?.head || mergeDraft.branch !== repo?.branch || (mergeDraft.abort ? mergeDraft.target !== repo?.merge_head : !!repo?.merge_head || (!!mergeDraft.source && repo?.branches.find(branch => branch.name === mergeDraft.source)?.oid !== mergeDraft.target)));
   const staleAmend = !!amend && (amend.head !== repo?.head || amend.branch !== repo?.branch);
   const selectedCommit = repo?.commits.find(commit => commit.sha === selected);
+  const selectedFile = tab === 'changes' ? repo?.files.find(file => selected === `staged:${file.path}` || selected === `unstaged:${file.path}`) : undefined;
   const commitSelection = repo?.commits.filter(commit => picked.includes(commit.sha)).reverse().map(commit => commit.sha) ?? [];
   const replayLabel = repo?.rebase?.cherry_pick ? 'cherry-pick' : 'rebase';
   const staleBranch = !!branchDraft && (branchDraft.head !== repo?.head || branchDraft.branch !== repo?.branch);
@@ -695,7 +705,10 @@ function App() {
         <button className="branch-from-commit" disabled={historyUnavailable || repo?.branch === 'Detached HEAD' || selectedCommit.sha === repo?.head} onClick={() => beginHistory('reset', selectedCommit)}>Reset {repo?.branch} here…</button>
         <button className="branch-from-commit" disabled={cannotRebase || selectedCommit.parents.length > 1} onClick={() => beginHistory('revert', selectedCommit)}>Revert this commit…</button>
         <button className="branch-from-commit" disabled={historyUnavailable || selectedCommit.sha === repo?.head} onClick={() => beginHistory('restore', selectedCommit)}>Restore files from this commit…</button>
-        <button className="branch-from-commit" disabled={!!busy || !!amend || hasConflicts || !!repo?.rebase || (repo?.branch === 'Detached HEAD' && selectedCommit.sha === repo.head)} onClick={() => beginRef('checkout-commit', undefined, selectedCommit)}>Check out commit…</button><button className="branch-from-commit" disabled={!!busy || !!amend || hasConflicts || !!repo?.rebase} onClick={() => beginBranch(selectedCommit)}><Icon name="branch" size={13}/>Create branch here</button><button className="branch-from-commit" disabled={!!busy || !!amend || hasConflicts || !!repo?.rebase} onClick={() => beginRef('create-tag', undefined, selectedCommit)}>Create tag here</button></div>}</div><Diff text={detail}/></section>
+        <button className="branch-from-commit" disabled={!!busy || !!amend || hasConflicts || !!repo?.rebase || (repo?.branch === 'Detached HEAD' && selectedCommit.sha === repo.head)} onClick={() => beginRef('checkout-commit', undefined, selectedCommit)}>Check out commit…</button><button className="branch-from-commit" disabled={!!busy || !!amend || hasConflicts || !!repo?.rebase} onClick={() => beginBranch(selectedCommit)}><Icon name="branch" size={13}/>Create branch here</button><button className="branch-from-commit" disabled={!!busy || !!amend || hasConflicts || !!repo?.rebase} onClick={() => beginRef('create-tag', undefined, selectedCommit)}>Create tag here</button></div>}{repo && selectedFile && !isConflict(selectedFile) && selectedFile.path.toLowerCase() !== '.gitignore' && <div className="reference-shortcuts">
+        <button className="branch-from-commit" disabled={!!busy || !!repo.merge_head || !!repo.rebase || !!repo.revert_head}
+          onClick={() => setIgnoreTarget({ path: repo.path, head: repo.head, branch: repo.branch, file: selectedFile.path })}>Ignore…</button>
+      </div>}</div><Diff text={detail}/></section>
     </div>
     <section className={`activity ${panel ? 'expanded' : 'collapsed'}`}><div className="activity-heading"><button className="activity-toggle" onClick={togglePanel} aria-expanded={panel}><Icon name="terminal" size={17}/><strong>Action history</strong><span className="recording-dot"/><span>{operations.length} Git commands recorded</span><span className="collapse-glyph">{panel ? '⌄' : '⌃'}</span></button><div className="activity-tools"><button onClick={() => void watch()} disabled={!repo || !!busy} className={watching ? 'watching' : ''}><Icon name={watching ? 'stop' : 'play'} size={13}/>{watching ? 'Stop remaining checks' : 'Run 8 live checks'}</button><button onClick={() => void fail()} disabled={!repo || !!busy}>Show a real failure</button></div></div>{panel && <><div className="activity-filters">
       <label>Repository<select aria-label="Repository" value={activityScope} onChange={event => setActivityScope(event.target.value)}>
@@ -706,6 +719,7 @@ function App() {
       </select></label>
       <label>Filter commands and output<input value={activityText} onChange={event => setActivityText(event.target.value)}/></label>
     </div><div className="activity-body"><div className="operation-list">{visibleOperations.slice(0, 150).map(operation => <div className={`operation ${operation.status}`} key={operation.id}><button className="operation-heading" onClick={() => setExpanded(expanded === operation.id ? null : operation.id)}><span className="operation-symbol">{operation.status === 'completed' ? '✓' : operation.status === 'failed' ? '×' : '◌'}</span><time>{new Date(operation.timestamp).toLocaleTimeString([], { hour12: false })}</time><code title={operation.command}>{operation.command}</code><span className="operation-result">{operation.end || 'running'}</span><Icon name="arrow" size={12}/></button>{expanded === operation.id && <div className="operation-output"><div className="recorded-command"><code>{operation.command}</code></div><div className="cwd">{operation.cwd}</div><pre>{operation.output || '(No output)'}</pre></div>}</div>)}{!visibleOperations.length && <div className="activity-empty">{operations.length ? 'No commands match the filters.' : 'Commands will appear here when you open a repository.'}</div>}{visibleOperations.length > 150 && <div className="preview-limit">Showing the latest 150 commands in the panel. This session retains all recorded events in memory.</div>}</div><div className="activity-context"><span className="eyebrow">LOCAL ACTIVITY</span>{local.map(event => <p key={event.seq}>{event.text}</p>)}<div className="session-stats"><span>{active} running</span><span>{failed} failed</span><span>{events.length} events</span></div></div></div></>}</section>
+    <IgnoreDialog<IgnoreOutcome> target={ignoreTarget} onClose={() => setIgnoreTarget(null)} onDone={ignoreDone}/>
     <dialog ref={branchDialog} className="branch-dialog" onCancel={event => { event.preventDefault(); if (!busy) setBranchDraft(null); }} aria-labelledby="branch-dialog-title">
       {branchDraft && <form onSubmit={event => { event.preventDefault(); if (!staleBranch && branchDraft.name.trim()) void changeBranch(branchDraft.name, branchDraft.start, branchDraft.checkout); }}>
         <h2 id="branch-dialog-title">Create a local branch</h2>

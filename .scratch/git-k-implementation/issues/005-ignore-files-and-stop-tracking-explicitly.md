@@ -46,6 +46,10 @@ A source checkpoint can contain multiple subcases. The primary owner keeps compl
 
 [Core audit](../../../docs/research/core-parity.md), [connected audit](../../../docs/research/connected-parity.md), [runtime investigation](../../../docs/research/runtime-architecture.md), [coverage](../coverage.md), and [specification](../spec.md).
 
+## Prototype evidence
+
+The Working changes inspector reviews patterns for a literal path, extension or parent directory. The prototype appends rules to the root `.gitignore` and keeps tracked files indexed unless the user selects stop tracking. Git honors higher-priority nested rules. Real-Git checks and a native Linux walkthrough passed. [Ignore rules and tracking](../../../apps/command-prototype/README.md#ignore-rules-and-tracking)
+
 ## Publication
 
 Published from the user-approved breakdown on October 30, 2026. The reviewed planning snapshot is commit 54a029b8beaad7203adcca2c44631c96b1c6b798. This file now owns the work state and acceptance criteria.
