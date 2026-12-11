@@ -8,6 +8,7 @@ Throwaway Tauri + Rust + React prototype. `prototype/execution-history` captures
 - Inspect actual branches, a graph of up to 60 loaded commits, working changes, commit details and file diffs.
 - Inspect Staged and Unstaged files separately, including both sides of partially staged files.
 - Stage or unstage one file or all available files. These actions update the actual repository index and preserve working files. Unresolved merge files use the conflict editor.
+- Select a file in **Working changes** and choose **Ignore…** in the inspector. Review the exact rule for that path, its extension, or its parent directory before saving to the root `.gitignore`. For tracked files, enable **Stop tracking this file and keep its working copy** to stage its removal. Stage `.gitignore` separately to include the rule in a commit.
 - Enter a commit summary and optional description, then commit staged contents with the repository's configured identity, hooks and signing. A failed commit retains the draft and refreshes repository state.
 - Choose **Amend latest** to load the latest message. Edit the message with or without staged changes, review the target and rewrite warning, then choose **Update latest commit**. **Cancel amend** (or Escape inside the composer) restores your previous new-commit draft and leaves Git state in place.
 - Choose **New branch** to create at current HEAD, or select a history commit and choose **Create branch here** in the inspector. Enter a literal name, optionally switch to it, or cancel without a Git write.
@@ -24,6 +25,12 @@ Throwaway Tauri + Rust + React prototype. `prototype/execution-history` captures
 - Create a new disposable demo with a merge history, a modified file and an untracked file. New demos have a local demo identity and unsigned commits. Staging modifies the selected repository's index; committing writes a real commit.
 
 For pending merges, see [conflict resolution and merge continuation](CONFLICTS.md).
+
+## Ignore rules and tracking
+
+Ignore rules preserve existing comments and line endings. Adding a rule for a tracked path keeps it in the index unless you explicitly stop tracking it. Git checks whether the selected path is effectively ignored before removing it from the index. A higher-priority nested rule can keep the path included. The app reports that result and keeps the file tracked. Git also refuses to stop tracking when the index is locked or its staged contents lack another copy in HEAD or the working file.
+
+Real-Git checks cover literal patterns, extension and directory scope, stale reviews, locked indexes, and preservation of staged and working contents. A native Linux walkthrough verified cancellation and stop-tracking with Action history collapsed. Matching reference behavior and native Windows and macOS verification remain open.
 
 ## Run from source
 
